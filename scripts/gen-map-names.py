@@ -16,7 +16,7 @@ import struct
 import sys
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-sys.path.insert(0, os.path.join(ROOT, "ndsrecomp", "tools"))
+sys.path.insert(0, os.path.join(ROOT, "ext", "ndsrecomp", "tools"))
 import nds_folder  # noqa: E402
 
 # The unpacked ROM the build uses, else the .nds it is made from.

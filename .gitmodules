@@ -1,7 +1,7 @@
 [submodule "ndsrecomp"]
-	path = ndsrecomp
+	path = ext/ndsrecomp
 	url = git@github.com:birabittoh/ndsrecomp.git
 	branch = dq9
 [submodule "recomp-net"]
-	path = recomp-net
+	path = ext/recomp-net
 	url = https://github.com/RetroPortingToolKit/recomp-net.git

@@ -18,7 +18,7 @@ import sys
 import zlib
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-sys.path.insert(0, os.path.join(ROOT, "ndsrecomp", "tools"))
+sys.path.insert(0, os.path.join(ROOT, "ext", "ndsrecomp", "tools"))
 
 from gen_nds_icon import banner_icon  # noqa: E402
 from nds_folder import banner_image  # noqa: E402

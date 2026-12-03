@@ -39,7 +39,7 @@ import sys
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-sys.path.insert(0, os.path.join(ROOT, "ndsrecomp", "tools"))
+sys.path.insert(0, os.path.join(ROOT, "ext", "ndsrecomp", "tools"))
 import l5_archive as l5  # noqa: E402
 import dq9_text_table as tt  # noqa: E402
 

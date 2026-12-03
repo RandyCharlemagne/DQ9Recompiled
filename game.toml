@@ -133,4 +133,4 @@ load_address = 0x02380000
 size = 0x00028fc4
 
 [framework]
-path = "ndsrecomp"
+path = "ext/ndsrecomp"

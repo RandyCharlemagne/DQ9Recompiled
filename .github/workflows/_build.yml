@@ -95,10 +95,10 @@ jobs:
         run: |
           for p in patches/recomp-net-*.patch; do
             [ -e "$p" ] || continue
-            if git -C recomp-net apply --check --reverse "$PWD/$p" 2>/dev/null; then
+            if git -C ext/recomp-net apply --check --reverse "$PWD/$p" 2>/dev/null; then
               echo "$p already applied"
             else
-              git -C recomp-net apply "$PWD/$p"
+              git -C ext/recomp-net apply "$PWD/$p"
             fi
           done
 
@@ -305,7 +305,7 @@ jobs:
         run: |
           hooks="$(ls "$PWD"/src/hooks/*.cpp | sort | paste -sd ';' -)"
           recipes="$(ls "$PWD"/generated/recipes/*.recipe 2>/dev/null | sort | paste -sd ';' -)"
-          cmake -G Ninja -S ndsrecomp/runner -B build-android \
+          cmake -G Ninja -S ext/ndsrecomp/runner -B build-android \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=28 \
@@ -317,7 +317,7 @@ jobs:
             -DNDS_TITLE_CONFIG="$PWD/game.toml" \
             "-DNDS_RELEASE_RECIPES=$recipes" \
             -DNDS_INTERPRETER=OFF -DNDS_RETAIL_BIOS_BANKS=OFF -DNDS_EMBED_DUMPS_DIR= \
-            -DNDS_ONLINE=ON -DNDS_RECOMP_NET_ROOT="$PWD/recomp-net" \
+            -DNDS_ONLINE=ON -DNDS_RECOMP_NET_ROOT="$PWD/ext/recomp-net" \
             -DNDS_UPDATE_REPO=birabittoh/DQ9Recompiled \
             "-DNDS_UPDATE_ASSET_FORMAT=DQ9Recompiled-{tag}-{platform}" \
             "-DNDS_TITLE_HOOK_SOURCES=$hooks" \

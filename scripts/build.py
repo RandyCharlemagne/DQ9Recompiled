@@ -19,11 +19,12 @@ from recomplauncher import stage_manifest
 ROM_SHA1 = "ff761d349709f329c8ac4bd0023fdce21861e8a1"
 PROJECT_NAME = "DQ9Recompiled"
 BANK_BUILD_DIR = "build"
+NDSRECOMP_DIR = os.path.join("ext", "ndsrecomp")
 RUNNER_BUILD_DIR = "build-runner"
 # The ROM the banks are built from, unpacked; dq9.nds is unpacked into it.
 ROM_FILE = "dq9.nds"
 ROM_DIR = os.path.join("assets", "YDQP")
-RECOMP_NET_DIR = "recomp-net"
+RECOMP_NET_DIR = os.path.join("ext", "recomp-net")
 # Other releases whose players can run this build: a recipe rebuilds the
 # Europe code from their ROM (ndsrecomp/tools/release_recipe.py) and is built
 # into the executable. The recipes are in git (recipes/<id>.recipe) with
@@ -216,15 +217,36 @@ def ensure_rom_folder(python):
     if not os.path.exists(ROM_FILE):
         die(f"neither {ROM_DIR}/ nor {ROM_FILE} found in the repo root: place "
             f"your Europe (YDQP) ROM there as {ROM_FILE}")
-    run([python, "-I", os.path.join("ndsrecomp", "tools", "nds_folder.py"),
+    run([python, "-I", os.path.join(NDSRECOMP_DIR, "tools", "nds_folder.py"),
          "unpack", ROM_FILE, ROM_DIR])
 
 
+def drop_stale_cache(build_dir, source_dir):
+    """Removes a CMake cache made from another source folder (the submodules
+    moved under ext/), which CMake refuses to reuse."""
+    cache = os.path.join(build_dir, "CMakeCache.txt")
+    if not os.path.exists(cache):
+        return
+    want = cmake_path(os.path.abspath(source_dir)).lower()
+    with open(cache, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if line.startswith("CMAKE_HOME_DIRECTORY:INTERNAL="):
+                if line.split("=", 1)[1].strip().lower() != want:
+                    print(f"{build_dir}/ was configured from another folder: "
+                          "reconfiguring it")
+                    os.remove(cache)
+                    shutil.rmtree(os.path.join(build_dir, "CMakeFiles"),
+                                  ignore_errors=True)
+                return
+
+
 def build_banks(args, compilers, python):
+    drop_stale_cache(BANK_BUILD_DIR, ".")
     configure = [
         "cmake", "-G", "Ninja", "-S", ".", "-B", BANK_BUILD_DIR,
         f"-DCMAKE_BUILD_TYPE={args.build_type}",
         f"-DDQ9_PYTHON={cmake_path(python)}",
+        f"-DNDSRECOMP_ROOT={cmake_path(os.path.abspath(NDSRECOMP_DIR))}",
         f"-DDQ9_ROM={cmake_path(os.path.abspath(ROM_DIR))}",
         f"-DNDSRECOMP_COMPILE_JOBS={args.jobs}",
         f"-DDQ9_HOOKS={'OFF' if args.no_hooks else 'ON'}",
@@ -323,7 +345,7 @@ def write_ja_plan_inc():
 def make_recipes(python):
     """Fill in each RECIPE_RELEASES recipe for the build, making it again
     first when its release is unpacked."""
-    tool = os.path.join("ndsrecomp", "tools", "release_recipe.py")
+    tool = os.path.join(NDSRECOMP_DIR, "tools", "release_recipe.py")
     recomp = os.path.join("generated", "recomp")
     os.makedirs(RECIPE_DIR, exist_ok=True)
     ja_folder = make_ja_folder(python)
@@ -368,22 +390,23 @@ def ensure_freebios_banks():
     """Recompile the FreeBIOS images the runner links, if they are missing."""
     recompiler = os.path.join(BANK_BUILD_DIR, "ndsrecomp-recompiler",
                               f"nds_recompile{EXE_SUFFIX}")
-    out = os.path.join("ndsrecomp", "generated")
+    out = os.path.join(NDSRECOMP_DIR, "generated")
     for config, image, bank in FREEBIOS_BANKS:
         if all(os.path.exists(os.path.join(out, f"{bank}{suffix}"))
                for suffix in (".c", "_dispatch.c", ".h")):
             continue
         run([
             recompiler,
-            "--config", os.path.join("ndsrecomp", "bios", f"{config}.toml"),
-            "--bin", os.path.join("ndsrecomp", "third_party", "freebios", image),
+            "--config", os.path.join(NDSRECOMP_DIR, "bios", f"{config}.toml"),
+            "--bin", os.path.join(NDSRECOMP_DIR, "third_party", "freebios", image),
             "--out", out, "--bank", bank,
         ])
 
 
 def build_runner(args, compilers):
+    drop_stale_cache(RUNNER_BUILD_DIR, os.path.join(NDSRECOMP_DIR, "runner"))
     configure = [
-        "cmake", "-G", "Ninja", "-S", os.path.join("ndsrecomp", "runner"),
+        "cmake", "-G", "Ninja", "-S", os.path.join(NDSRECOMP_DIR, "runner"),
         "-B", RUNNER_BUILD_DIR,
         f"-DCMAKE_BUILD_TYPE={args.build_type}",
         "-DNDS_BOOTSTRAP_FIRMWARE=ON",
@@ -560,7 +583,7 @@ def main():
         return
 
     submodules = [
-        os.path.join("ndsrecomp", "runner", "CMakeLists.txt"),
+        os.path.join(NDSRECOMP_DIR, "runner", "CMakeLists.txt"),
     ]
     if args.online and not args.recomp_net:
         submodules.append(os.path.join(RECOMP_NET_DIR, "include", "recomp_net", "auth.h"))

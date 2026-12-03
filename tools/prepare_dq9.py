@@ -22,7 +22,7 @@ except ImportError as exc:
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ov029_unprotect  # noqa: E402
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ndsrecomp" / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ext" / "ndsrecomp" / "tools"))
 import nds_folder  # noqa: E402
 
 
