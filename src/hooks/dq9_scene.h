@@ -302,6 +302,25 @@ inline bool BattleSkillPoints() {
            bus_read_u16(kBg1cntA) == kPageBg1;
 }
 
+// The accolade screen after a battle ("<name> is awarded the accolade ..."):
+// a red curtain with the accolade's name in a gold frame, its message box
+// under it, on the top LCD. Overlay 23 (the battle's, slot 3) builds it
+// (0x021EB578): in the battle's layouts, the object's mode +1072 = 2 or 7
+// with flag 8 at +1080, it sets engine A's BG2CNT to screen base 31, char
+// base 1 (0x1F04) and BG3CNT to 23 / 3 (0x170C), then their priorities
+// (BG3 0, BG2 1, BG1 2, BG0 3) and DISPCNT's layers to BG1..BG3 + OBJ.
+// The priority bits are left out of the test: they are set in a later step.
+inline bool BattleAccolade() {
+    constexpr uint32_t kBattleSlot = 3;
+    constexpr int kAccoladeOverlay = 23;
+    constexpr uint32_t kBg2cntA = 0x0400000C;
+    constexpr uint32_t kBg3cntA = 0x0400000E;
+    constexpr uint16_t kNoPriority = 0xFFFC;
+    return LoadedOverlay(kBattleSlot) == kAccoladeOverlay &&
+           (bus_read_u16(kBg2cntA) & kNoPriority) == 0x1F04 &&
+           (bus_read_u16(kBg3cntA) & kNoPriority) == 0x170C;
+}
+
 // Full-screen pages, left as on the DS by the UI size and the camera
 // distance: the battle records pages, the character pages, the inn's and
 // the treasure map.
