@@ -229,6 +229,8 @@ inline bool CharacterPage() {
 //   * The Krak Pot loads overlay 6 in slot 0, as the Alchenomicon does
 //     (RecordsPage), and sets the same BG1CNT 0x1D00 (BG2 0x1E01, BG3
 //     0x1F0B), but with the field's overlay 11 in slot 1.
+//     Its "try your luck" screen (BG0CNT 0x0000, BG1CNT 0x1D01, BG2 0x1E02, BG3 0x1F0B,
+//     BLDCNT 0x0144) keeps overlay 6 in slot 0.
 //   * "Canvass for guests" turns the wireless on (overlay 31 in slot 4 for
 //     part of it) and sets BG1CNT 0x0F01 (BG0 0x0000, BG2 0x0E0A, BG3
 //     0x0003) for as long as it is up. The field has 0x0004 there, its 2D
@@ -247,6 +249,9 @@ inline bool InnPage() {
     constexpr uint16_t kCanvassBg1 = 0x0F01;
     const uint16_t bg1 = bus_read_u16(kBg1cntA);
     if (bg1 == kKrakPotBg1)
+        return LoadedOverlay(kFieldSlot) == kKrakPotOverlay;
+    if (bg1 == 0x1D01 && bus_read_u16(kBg0cntA) == 0 &&
+        bus_read_u16(0x0400000C) == 0x1E02)
         return LoadedOverlay(kFieldSlot) == kKrakPotOverlay;
     if (bg1 == kCanvassBg1) return bus_read_u16(kBg0cntA) == 0;
     const uint16_t bg3 = bus_read_u16(kBg3cntA);
