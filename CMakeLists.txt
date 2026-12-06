@@ -1,4 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
+
+# Must come before project(): CMake reads it (or the MACOSX_DEPLOYMENT_TARGET
+# env var, which the CI workflow sets) when the Apple compiler is first
+# enabled, not when it is later referenced.
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment target")
+endif()
+
 project(DQ9Recompiled VERSION 0.0.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
