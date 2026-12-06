@@ -46,3 +46,6 @@ __pycache__/
 discord_partner_sdk.aar
 /android/local.properties
 /android/keystore/
+
+out/
+*.rdc
