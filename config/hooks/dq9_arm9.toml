@@ -989,3 +989,61 @@ address = 0x0205D188      # bl 0x02050450 (r0 = window, r1 = page count)
 mode = "arm"
 name = "Dq9CampOptionsIndicatorPages"
 registers = ["r0", "r1"]
+
+# Whole grottoes. Handler: src/hooks/grotto_draw.cpp.
+#
+# 0x02016884 draws a grotto floor (maps 40001..40096) each frame. The field
+# keeps the floor as a 16x16 tile array (field+0x420, 72 bytes a tile: +0
+# the tile kind's model, +0x14 its matrix, +0x3C its position), built once
+# per floor at 0x02019738. The party's tile column r4 and row r5 come from
+# the hero's position (/ 4096 / 8); the tile loop then draws only columns
+# r4-2..r4+2 and rows r5-2..r5+1 (r4-4..r4+4 and r5-4..r5+1 in fire
+# grottoes, environment 5 at sp+0x10), clamped to the array. Fire grottoes
+# then draw lava (tile kind 12) past the floor's top, left and right edges
+# (floor width at sp+0 from field+0x2644, height at field+0x2648), only
+# near the party. The hooks widen every loop to the whole floor.
+[[hook]]
+address = 0x020169B4      # str r9, [sp, #8] (tile loop bounds are set)
+mode = "arm"
+name = "Dq9GrottoDrawAll"
+registers = ["r6", "r7", "r9", "sp"]
+
+[[hook]]
+address = 0x02016B1C      # cmp r5, #4 (party near the top edge?)
+mode = "arm"
+name = "Dq9GrottoLavaTop"
+registers = ["r10", "sp"]
+on_true = "jump"
+jump_address = 0x02016B24 # the top edge's loop
+
+[[hook]]
+address = 0x02016B34      # b 0x02016BC8 (top edge's bounds are set)
+mode = "arm"
+name = "Dq9GrottoLavaTopBounds"
+registers = ["r8", "r11", "sp"]
+
+[[hook]]
+address = 0x02016BD0      # cmp r4, #4 (party near the left edge?)
+mode = "arm"
+name = "Dq9GrottoLavaEdge"
+on_true = "jump"
+jump_address = 0x02016BD8 # the left edge's loop
+
+[[hook]]
+address = 0x02016BE4      # b 0x02016C78 (left edge's bounds are set)
+mode = "arm"
+name = "Dq9GrottoLavaLeftBounds"
+registers = ["r5", "r8", "r11", "sp"]
+
+[[hook]]
+address = 0x02016C88      # cmp r4, r0 (party near the right edge?)
+mode = "arm"
+name = "Dq9GrottoLavaEdge"
+on_true = "jump"
+jump_address = 0x02016C90 # the right edge's loop
+
+[[hook]]
+address = 0x02016C9C      # b 0x02016D30 (right edge's bounds are set)
+mode = "arm"
+name = "Dq9GrottoLavaRightBounds"
+registers = ["r5", "r7", "r9", "sp"]

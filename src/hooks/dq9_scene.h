@@ -94,6 +94,13 @@ inline bool GameModeRunning() {
 // 0x021D82E0 + 4 (0x0218B5B0). The battle keeps it loaded.
 inline bool FieldLoaded() { return LoadedOverlay(2) == 17; }
 
+// The current map (u16 at 0x020FB3F0) is a grotto floor: maps 40001 to
+// 40096 (0x0201B5C0).
+inline bool InGrotto() {
+    const uint32_t map = bus_read_u16(0x020FB3F0);
+    return map >= 40001u && map <= 40096u;
+}
+
 inline uint32_t FieldObject() {
     const uint32_t field = bus_read_u32(0x021D82E0 + 4);
     return field >= 0x02000000u && field + 0x4400u <= 0x02400000u ? field

@@ -32,7 +32,9 @@
 // between 60 and 30. 60 FPS therefore also runs the emulated ARM9 at twice
 // its hardware clock (nds_title_set_arm9_overclock), which holds 60 in towns
 // too; timers, sound and the ARM7 keep the hardware's timing. Off and Fast
-// put the hardware clock back.
+// put the hardware clock back. With Whole grottoes on, every mode doubles its
+// clock in a grotto (2x, 4x for 60 FPS), as the whole floor is drawn there
+// (grotto_draw.cpp).
 //
 // While a dialogue box is open the loop also reads the cartridge on every
 // pass (the polling read at 0x020D0BF8: about three quarters of the ARM9's
@@ -64,6 +66,7 @@
 #include "title_settings.h"
 
 #include "dq9_scene.h"
+#include "grotto_draw.h"
 
 namespace {
 
@@ -114,7 +117,11 @@ bool g_skip_tile_upload = false;
 // r7 = 2 - r0 = the loop's bound (it waits while 1 <= i < r7).
 NDS_TITLE_HOOK void Dq9FrameRate(uint32_t* r0, uint32_t* r7) {
     const bool draw60 = Draw60();
-    nds_title_set_arm9_overclock(draw60 ? 2 : 1);
+    // With Whole grottoes a grotto draws its whole floor (grotto_draw.cpp),
+    // many times the tiles the game drew round the party: twice the clock
+    // keeps the pass inside the VBlanks it had.
+    const int grotto = Dq9WholeGrottoes() && dq9::InGrotto() ? 2 : 1;
+    nds_title_set_arm9_overclock((draw60 ? 2 : 1) * grotto);
     nds_title_set_card_speedup(draw60 ? 16 : 1);
     nds_title_set_event_windows(true);
     if (draw60) *r7 = 1u - *r0;

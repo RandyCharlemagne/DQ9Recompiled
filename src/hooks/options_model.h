@@ -192,6 +192,7 @@ inline constexpr Placement kLayout[] = {
     {"title.skip_text", "Quality of life"},
     {"title.unlimited_quests", "Quality of life"},
     {"title.zoom_indoors", "Quality of life"},
+    {"title.whole_grottoes", "Quality of life"},
     {"title.recent_commands", "Quality of life"},
     {"title.unlock_camera_rotation", "Quality of life"},
     {"title.mult_damage_dealt", "Multipliers"},
