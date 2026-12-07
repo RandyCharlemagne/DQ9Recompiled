@@ -28,17 +28,25 @@ inline int LoadedOverlay(uint32_t slot) {
 // field (mode 0), so overlay 4 only counts as the title's when it was
 // already there in the title's mode: remembered here until it leaves its
 // slot.
+//
+// Resuming a quick save (mode 5) leaves overlay 4 in slot 0 well into the
+// game, until the camp menu or a battle loads another overlay there. The
+// title's own scene, overlay 23 in slot 3, does leave with the fade-out
+// (and engine A's BG1CNT goes back to the field's 0x0004 with it), so the
+// title is also over once slot 3 no longer holds overlay 23.
 inline bool TitleScreen() {
     constexpr uint32_t kMainMode = 0x020F33D8 + 4;
     constexpr uint8_t kTitleMode = 6;
     constexpr int kTitleOverlay = 4;
+    constexpr uint32_t kTitleSceneSlot = 3;
+    constexpr int kTitleSceneOverlay = 23;
     static std::atomic<bool> title_overlay{false};
     const bool overlay = LoadedOverlay(0) == kTitleOverlay;
     if (bus_read_u8(kMainMode) == kTitleMode) {
         title_overlay.store(overlay, std::memory_order_relaxed);
         return true;
     }
-    if (!overlay) {
+    if (!overlay || LoadedOverlay(kTitleSceneSlot) != kTitleSceneOverlay) {
         title_overlay.store(false, std::memory_order_relaxed);
         return false;
     }
