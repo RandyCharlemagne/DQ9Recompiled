@@ -20,6 +20,11 @@ quit = "Quit game"
 [camp_menu]
 options_description = "Change the general, display and control settings."
 
+# The Profile Settings row that opens the character editor
+# (src/hooks/appearance_edit.cpp).
+[profile_settings]
+appearance = "Appearance"
+
 # The Options pages (src/hooks/options_row.cpp). Keys are built from the
 # runtime menu's rows: cat_<section>, <row key with _ for .>, v_<choice>,
 # each lower case with _ for anything but letters and digits. A row or

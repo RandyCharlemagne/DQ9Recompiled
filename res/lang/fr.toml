@@ -11,6 +11,9 @@ quit = "Quitter le jeu"
 [camp_menu]
 options_description = "Permet de modifier les param<`e>tres g<'e>n<'e>raux, d'affichage et de commandes."
 
+[profile_settings]
+appearance = "Apparence"
+
 [options]
 cat_general = "G<'e>n<'e>ral"
 cat_display = "Affichage"

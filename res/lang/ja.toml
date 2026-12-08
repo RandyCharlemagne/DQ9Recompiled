@@ -11,6 +11,9 @@ quit = "ゲームをおわる"
 [camp_menu]
 options_description = "全体、画面、操作の設定を変更します。"
 
+[profile_settings]
+appearance = "みため"
+
 [options]
 cat_general = "全体"
 cat_display = "画面"

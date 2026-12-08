@@ -11,6 +11,9 @@ quit = "Esci dal gioco"
 [camp_menu]
 options_description = "Modifica le impostazioni generali, di schermo e dei comandi."
 
+[profile_settings]
+appearance = "Aspetto"
+
 [options]
 cat_general = "Generale"
 cat_display = "Schermo"

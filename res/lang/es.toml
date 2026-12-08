@@ -11,6 +11,9 @@ quit = "Salir del juego"
 [camp_menu]
 options_description = "Permite cambiar los ajustes generales, de pantalla y de controles."
 
+[profile_settings]
+appearance = "Apariencia"
+
 [options]
 cat_general = "General"
 cat_display = "Pantalla"

@@ -158,3 +158,44 @@ address = 0x02171C98      # cmp r0, #0 (child exchange, after bl 0x0205E498)
 mode = "arm"
 name = "Dq9CanvassSendGrace"
 registers = ["r0", "r6"]
+
+# The character editor task (0x0217E6B0) run for Profile Settings'
+# Appearance row: no bar menu after it. Handler:
+# src/hooks/appearance_edit.cpp.
+[[hook]]
+address = 0x0217ED74      # ldr r0, [r5, #0x1C] (step 5: queue the bar's menu)
+mode = "arm"
+name = "Dq9AppearanceNoBarMenu"
+on_true = "jump"
+jump_address = 0x0217ED94 # mov r0, r5; bl 0x0217E67C
+
+[[hook]]
+address = 0x0217EE30      # add r0, r7, #0x3000 (the task is done)
+mode = "arm"
+name = "Dq9AppearanceDone"
+
+[[hook]]
+address = 0x0217E750      # mov r1, #0 (step 1: the fade to black done; r7 = field)
+mode = "arm"
+name = "Dq9AppearanceFadedOut"
+registers = ["r7"]
+
+# The editor task's handler returning after the task is done: its epilogue
+# done here (r4-r7, sp, lr from its frame) and on to the overlay pop
+# 0x020A1E64 (r0 = 1: reload what was under ov3) through r12, which returns
+# to the field's dispatcher, outside the overlay it replaces.
+[[hook]]
+address = 0x0217EE6C      # add sp, sp, #0x2C ; ldmia sp!, {r4-r7, pc}
+mode = "arm"
+name = "Dq9AppearancePopOverlay"
+registers = ["r0", "r4", "r5", "r6", "r7", "r12", "sp", "lr"]
+on_true = "jump"
+jump_address = 0x02154454 # bx r12 (a veneer's)
+
+# Step 6 of the editor task, the editor gone and before the field shows
+# again: the field's texture memory, emptied for the editor at step 1
+# (Dq9AppearanceFadedOut), is put back.
+[[hook]]
+address = 0x0217EDE4      # mov r0, r7 (step 6, the wait over)
+mode = "arm"
+name = "Dq9AppearanceRestoreVram"
