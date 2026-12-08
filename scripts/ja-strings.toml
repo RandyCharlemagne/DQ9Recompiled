@@ -91,7 +91,7 @@
 0x41 = 'しかし　宝の地図は　いっぱいだ。\n<str_1>を　すてますか？<YESNO><YES><LEADER>は\n<str_1>を　すてた。<END><NO>すててもいい　宝の地図を\nリストから　えらんでください。<END>'
 0x42 = 'どの部屋に　行きますか？<ADD>'
 0x43 = 'ロイヤルルームへ　行きますか？<YESNO>'
-0x44 = 'リッカ「いらっしゃいませ。\n　なんの　ご用ですか？<ADD>'
+0x44 = '//リッカ// いらっしゃいませ。\nなんの　ご用ですか？<ADD>'
 0x45 = '宝の地図'
 0x53 = 'とくに　めぼしい本は\nないようだ。'
 0x54 = '<ACTOR>は　<SGL_I_NAME>を\n手に入れた！'
@@ -142,3 +142,27 @@
 # Time spent together: YDQP's line is the number alone.
 ["data/menu/str_mate.gp2::str_mate.bin"]
 0x23 = '%02d'
+
+# Battle results. 0x32-0x34 are YDQP's own lines for a group of different
+# monsters (YDQJ names it まもののむれ in code); 0x01-0x03 add YDQJ's たち
+# for several of one kind.
+["data/bin/str_bres.gp2::str_bres.bin"]
+0x01 = '<IF_TARGET_SING><SGL_M_NAME><ELSE_TARGET_PLR><SGL_M_NAME>たち<ENDIF_TARGET>を　やっつけた！'
+0x02 = '<IF_TARGET_SING><SGL_M_NAME><ELSE_TARGET_PLR><SGL_M_NAME>たち<ENDIF_TARGET>は\nいなくなった！'
+0x03 = '<IF_TARGET_SING><SGL_M_NAME><ELSE_TARGET_PLR><SGL_M_NAME>たち<ENDIF_TARGET>は　にげだした！'
+0x32 = 'まもののむれを　やっつけた！'
+0x33 = 'まもののむれは\nいなくなった！'
+0x34 = 'まもののむれは　にげだした！'
+
+# Patty's / Paloma's multiplayer menus: YDQJ's lines start with <W=16>, room
+# for an icon its code draws on the left; YDQP's code draws it after the text.
+["data/bin/menu/bm_lui.gp2::bm_lui.bin"]
+0x02 = '仲間を呼び出す'
+0x03 = '仲間をあずける'
+0x04 = '仲間だけ自分の世界に帰す'
+0x05 = '仲間をとうろくする'
+0x06 = '仲間と別れる'
+0x07 = '外の世界に旅立つ'
+0x08 = '自分の世界に帰る'
+0x09 = '外の世界の仲間をぼしゅうする'
+0x0A = '仲間のぼしゅうをやめる'

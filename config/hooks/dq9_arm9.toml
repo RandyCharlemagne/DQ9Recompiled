@@ -892,6 +892,18 @@ on_true = "jump"
 jump_address = 0x0206BEA8 # add r11, r11, #1 (the no-break path)
 on_false = "continue"
 
+# The same wrap takes a break point after a Japanese glyph too (it only took
+# one after a space or a hyphen: a space-less Japanese line ran past the
+# window). Handler: Dq9WrapAfterKanji, src/hooks/ja_font.cpp.
+[[hook]]
+address = 0x0206BEE0      # ldr r0, [sp+8] (the glyph was a hyphen)
+mode = "arm"
+name = "Dq9WrapAfterKanji"
+registers = ["r6", "r10"]
+on_true = "jump"
+jump_address = 0x0206BEEC # ldr r0, [sp+0x2C] (record the break point)
+on_false = "continue"
+
 # Inn guests as live character models. Handler: src/hooks/inn_guests.cpp.
 #
 # The NPC spawner (0x0203D038) builds each inn guest (type 4) as character
