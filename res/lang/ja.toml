@@ -16,6 +16,17 @@ appearance = "みため"
 editor_title = "みためを　かえる"
 editor_confirm = "この　みために　かえますか？"
 
+[patty]
+row = "なかまの　みため"
+party = "パーティの　なかま"
+other = "ほかの　なかま"
+list_title = "みため"
+ask = "それじゃ　だれの　みためを　かえるの？"
+none = "あら？　リストに　だれも　いないわよ。"
+done = "はい　できあがり！　にあってるわよ！"
+editor_title = "なかまの　みためを　かえる"
+editor_confirm = "この　みために　かえますか？"
+
 [options]
 cat_general = "全体"
 cat_display = "画面"

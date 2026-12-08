@@ -16,6 +16,17 @@ appearance = "Aussehen"
 editor_title = "Aussehen <:a>ndern"
 editor_confirm = "Dieses Aussehen <:u>bernehmen?"
 
+[patty]
+row = "Freund gestalten"
+party = "Gruppenmitglied"
+other = "Jemand anderes"
+list_title = "Gestalten ..."
+ask = "Gut<,> wessen Aussehen soll sich <:a>ndern?"
+none = "Hm? Auf Eurer Liste wartet doch niemand<,> mein Liebchen."
+done = "So! Kann sich sehen lassen!"
+editor_title = "Aussehen eines Freundes"
+editor_confirm = "Dieses Aussehen <:u>bernehmen?"
+
 [options]
 cat_general = "Allgemein"
 cat_display = "Anzeige"

@@ -199,3 +199,75 @@ jump_address = 0x02154454 # bx r12 (a veneer's)
 address = 0x0217EDE4      # mov r0, r7 (step 6, the wait over)
 mode = "arm"
 name = "Dq9AppearanceRestoreVram"
+
+# Patty's "Edit a Friend" row (src/hooks/appearance_edit.cpp; the menu's
+# items in dq9_arm9.toml): its choice window, the lists of Drop Off and
+# Part With to pick the friend, then the editor started as Recruit does.
+[[hook]]
+address = 0x02161104      # movs r1, r0 (r0 = Patty's message, r6 = the scene)
+mode = "arm"
+name = "Dq9FriendMessage"
+registers = ["r0", "r6"]
+
+[[hook]]
+address = 0x02162094      # add r0, r8, #0x400 (the menu's window id chosen, scene+0x488)
+mode = "arm"
+name = "Dq9FriendMenuWindow"
+registers = ["r8"]
+
+[[hook]]
+address = 0x0216214C      # add r0, r8, #0x400 ; ldrsh r0, [r0, #0x8A] (the switch on the chosen item)
+mode = "arm"
+name = "Dq9FriendChoose"
+registers = ["r8"]
+on_true = "jump"
+jump_address = 0x0216247C # the cases' common end
+
+[[hook]]
+address = 0x0216249C      # cmps r0, #0 (r0 = B pressed in the menu; r8 = the scene)
+mode = "arm"
+name = "Dq9FriendMenuBack"
+registers = ["r0", "r8"]
+
+[[hook]]
+address = 0x021623DC      # b 0x0216247C (Part With's case done; r8 = the scene)
+mode = "arm"
+name = "Dq9FriendStoredList"
+registers = ["r8"]
+
+[[hook]]
+address = 0x021622BC      # ldrsh r0, [sp, #4] (Drop Off's case: room in the list?)
+mode = "arm"
+name = "Dq9FriendPartyRoom"
+on_true = "jump"
+jump_address = 0x021622E0 # mov r0, r7 (the list shown)
+
+[[hook]]
+address = 0x02163608      # ldr r0, =0x02108760 (Part With: r4 = the chosen record, r5 = the scene)
+mode = "arm"
+name = "Dq9FriendStoredChosen"
+registers = ["r4", "r5"]
+on_true = "jump"
+jump_address = 0x02163664 # ldm sp!, {r3-r5, pc}
+
+[[hook]]
+address = 0x02162D3C      # bl 0x02161544 (Drop Off: the chosen member at scene+0x482; r6 = the scene)
+mode = "arm"
+name = "Dq9FriendPartyChosen"
+registers = ["r6"]
+on_true = "jump"
+jump_address = 0x02162D7C # ldm sp!, {r3-r7, pc}
+
+[[hook]]
+address = 0x02162FE8      # cmps r0, #0 (Recruit's step 1: r0 = an item chosen, r6 = the scene)
+mode = "arm"
+name = "Dq9FriendLaunch"
+registers = ["r0", "r6"]
+
+[[hook]]
+address = 0x02161E2C      # ldrb r0, [r10, #0x4A1] (the scene set up; how it was entered)
+mode = "arm"
+name = "Dq9FriendBack"
+registers = ["r10"]
+on_true = "jump"
+jump_address = 0x02161FC4 # the setup's end

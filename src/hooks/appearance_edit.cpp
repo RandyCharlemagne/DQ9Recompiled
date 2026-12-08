@@ -6,6 +6,9 @@
 // instead of adding one to the character list, gender included. Then the game goes on
 // in the field.
 //
+// Patty's menu gets an "Edit a Friend" row that runs the same editor on a
+// party member or a stored character (see the section at the end).
+//
 // Profile Settings (ov12, the field task 0x2F at 0x021C17FC): its menu
 // window (state 1, 0x02186A7C) is laid out by 0x0218943C from the window
 // table 0x0218B008 (state 1: 15 tiles high, 11 lines) and filled by
@@ -134,11 +137,40 @@ constexpr uint32_t kCtxEntities = kCtx + 8u;
 constexpr uint32_t kCtxOwnId = kCtx + 940u;
 constexpr uint32_t kEntityCharacter = 336u;
 
+// The inventory object (ctx + 0x2A04): the stored characters' records
+// (572 bytes each) and their count.
+constexpr uint32_t kInv = 0x020F5DDCu;
+constexpr uint32_t kInvRecords = 3968u, kInvStored = 11404u;
+constexpr uint32_t kRecordSize = 572u;
+// A record (0x020830DC makes one from a character, 0x02082D7C the other
+// way): +1 bit 4 female; +319 bits 0-2 a status (0: here at Patty's);
+// +320 the name, 12 bytes of glyph indices of font 1 (0 ends; 0x020426CC
+// / 0x02042774); +352 the character's 28 bytes of looks (character+0x488).
+constexpr uint32_t kRecordFlags = 1u, kRecordStatus = 319u, kRecordName = 320u,
+                   kRecordLooks = 352u;
+constexpr uint8_t kRecordFemale = 0x10u;
+constexpr uint32_t kRecordNameSize = 12u;
+// A party character's status (character+1387, high nibble; 0x02162BA8
+// lets none but 0 leave the party): the others are guests and the like.
+constexpr uint32_t kCharacterStatus = 1387u;
+
 // ---- State ---------------------------------------------------------------
 
 bool g_pending = false;  // Appearance was chosen in Profile Settings
 bool g_editing = false;  // the editor task runs for it
 bool g_pop = false;      // its overlay pop is due, at the handler's return
+
+// What the editor runs on for Patty's "Edit a Friend" row.
+enum class Friend { kNone, kCharacter, kRecord };
+struct FriendTarget {
+    Friend kind = Friend::kNone;
+    uint32_t address = 0;  // the party character or the stored record
+};
+FriendTarget g_friend;
+bool g_friend_launch = false;  // the editor task is to be queued
+bool g_friend_active = false;  // the editor runs for it
+bool g_friend_applied = false; // Yes was chosen
+bool g_friend_done = false;    // back at Patty's after it
 
 
 // ---- Texture memory ------------------------------------------------------
@@ -479,6 +511,43 @@ int Kern(const Font& f, int prev, int next) {
             return static_cast<int8_t>(bus_read_u8(k + 2u));
     }
     return 0;
+}
+
+// A record's name (glyph indices of font 1) as text, as 0x02042774 makes
+// it; an index past the font is a space.
+std::string DecodeName(const Font& f, uint32_t name) {
+    std::string out;
+    for (uint32_t i = 0; i < kRecordNameSize; ++i) {
+        const uint32_t b = bus_read_u8(name + i);
+        if (!b) break;
+        if (b >= f.count) {
+            out += ' ';
+            continue;
+        }
+        const uint32_t e = f.glyphs + 8u * b;
+        const uint32_t seq = bus_read_u32(e);
+        const uint32_t len = bus_read_u8(e + 5u) & 0x3Fu;
+        for (uint32_t k = 0; k < len; ++k) out += static_cast<char>(bus_read_u8(seq + k));
+    }
+    return out;
+}
+
+// Text as a record's name, as 0x020426CC makes it: per glyph its index, a
+// space without one 0xFF.
+void EncodeName(const Font& f, const std::string& text, uint32_t name) {
+    uint32_t n = 0;
+    for (size_t at = 0; at < text.size() && n < kRecordNameSize;) {
+        const Glyph g = FindGlyph(f, text, at);
+        uint32_t b = 0;
+        if (g.index > 0 && g.index < 0xFF) {
+            b = static_cast<uint32_t>(g.index);
+        } else if (text[at] == ' ') {
+            b = 0xFFu;
+        }
+        at += g.index >= 0 ? g.length : 1u;
+        if (b) bus_write_u8(name + n++, static_cast<uint8_t>(b));
+    }
+    while (n < kRecordNameSize) bus_write_u8(name + n++, 0u);
 }
 
 // Lays a line out as 0x020420F8 measures it (a glyph advances its width,
@@ -825,6 +894,7 @@ NDS_TITLE_HOOK void Dq9AppearanceQueue(uint32_t* r7, uint32_t* r6) {
     }
     bus_write_u8(node + 2u, 1u);
     g_editing = true;
+    g_friend_active = false;
 }
 
 // ---- The editor task (ov3) -------------------------------------------------
@@ -836,6 +906,8 @@ NDS_TITLE_HOOK bool Dq9AppearanceNoBarMenu() { return g_editing; }
 NDS_TITLE_HOOK void Dq9AppearanceDone() {
     if (g_editing) g_pop = true;
     g_editing = false;
+    if (g_friend_active) g_friend_done = true;
+    g_friend_active = false;
 }
 
 // 0x0217EE6C, the handler's epilogue (add sp, #0x2C; pop {r4-r7, pc}),
@@ -929,11 +1001,33 @@ NDS_TITLE_HOOK void Dq9AppearanceRestoreVram() {
 // (r9 = cc): the player's character's instead, with its name in the name
 // page's buffers, and every page up to the name open for both genders.
 NDS_TITLE_HOOK void Dq9AppearanceLoad(uint32_t* r9) {
-    if (!g_editing) return;
-    const uint32_t character = PlayerCharacter();
-    if (!character) return;
+    uint32_t looks = 0;
+    std::string name;
+    const auto read_name = [](uint32_t at) {
+        std::string s;
+        for (uint32_t i = 0; i + 1u < kNameSize; ++i) {
+            const uint8_t c = bus_read_u8(at + i);
+            if (!c) break;
+            s += static_cast<char>(c);
+        }
+        return s;
+    };
+    if (g_editing) {
+        const uint32_t character = PlayerCharacter();
+        if (!character) return;
+        looks = character + kLooks;
+        name = read_name(character + kName);
+    } else if (g_friend_active && g_friend.kind == Friend::kCharacter) {
+        looks = g_friend.address + kLooks;
+        name = read_name(g_friend.address + kName);
+    } else if (g_friend_active && g_friend.kind == Friend::kRecord) {
+        looks = g_friend.address + kRecordLooks;
+        Font font;
+        if (LoadFont(kFontMenu, &font)) name = DecodeName(font, g_friend.address + kRecordName);
+    } else {
+        return;
+    }
     const uint32_t cc = *r9;
-    const uint32_t looks = character + kLooks;
     const uint8_t bits = bus_read_u8(looks + kLooksBits);
     const uint32_t g = bits & 1u;
     bus_write_u8(cc + kCcGender, static_cast<uint8_t>(g));
@@ -973,8 +1067,11 @@ NDS_TITLE_HOOK void Dq9AppearanceLoad(uint32_t* r9) {
     if (!InMainRam(names, 8u)) return;
     for (uint32_t i = 0; i < 2u; ++i) {
         const uint32_t buffer = bus_read_u32(names + 4u * i);
-        if (InMainRam(buffer, kNameBuffer))
-            CopyString(buffer, character + kName, std::min(kNameBuffer, kNameSize));
+        if (!InMainRam(buffer, kNameBuffer)) continue;
+        uint32_t n = 0;
+        for (; n < name.size() && n + 1u < std::min(kNameBuffer, kNameSize); ++n)
+            bus_write_u8(buffer + n, static_cast<uint8_t>(name[n]));
+        bus_write_u8(buffer + n, 0u);
     }
 }
 
@@ -983,40 +1080,534 @@ NDS_TITLE_HOOK void Dq9AppearanceLoad(uint32_t* r9) {
 // [sp+0x34], before its members are read (r9 = cc). The title and the
 // question get this row's text.
 NDS_TITLE_HOOK void Dq9AppearancePacOpened(uint32_t* r9, uint32_t* sp) {
-    if (!g_editing || bus_read_u8(*r9 + kCcMode) != kModeCompanion) return;
+    if (!(g_editing || g_friend_active) || bus_read_u8(*r9 + kCcMode) != kModeCompanion)
+        return;
     const uint32_t pac = bus_read_u32(*sp + kPacOpened);
     if (!InMainRam(pac, kMemberNext + 4u)) return;
     Font font;
     if (!LoadFont(kFontMenu, &font)) return;
     const std::vector<Member> members = Members(pac);
     const uint32_t language = dq9::TextLanguage();
-    PatchTitle(members, dq9::Tr("profile_settings", "editor_title", language), font);
-    PatchQuestion(members, dq9::Tr("profile_settings", "editor_confirm", language), font);
+    const char* section = g_editing ? "profile_settings" : "patty";
+    PatchTitle(members, dq9::Tr(section, "editor_title", language), font);
+    PatchQuestion(members, dq9::Tr(section, "editor_confirm", language), font);
 }
 
 // 0x021876AC, Yes on the confirmation in Patty's mode (r10 = cc): the looks
 // go to the player's character, and true skips adding a character to the
 // list (on to 0x02187A1C: "created", then the exit).
 NDS_TITLE_HOOK bool Dq9AppearanceApply(uint32_t* r10) {
-    if (!g_editing) return false;
-    const uint32_t character = PlayerCharacter();
+    uint32_t character = 0, record = 0;
+    if (g_editing) {
+        character = PlayerCharacter();
+    } else if (g_friend_active && g_friend.kind == Friend::kCharacter) {
+        character = g_friend.address;
+    } else if (g_friend_active && g_friend.kind == Friend::kRecord) {
+        record = g_friend.address;
+    } else {
+        return false;
+    }
     const uint32_t made = bus_read_u32(*r10 + kCcCharacter);
-    if (character && InMainRam(made, 0x964u)) {
-        const uint32_t from = made + kLooks, to = character + kLooks;
+    if ((character || record) && InMainRam(made, 0x964u)) {
+        const uint32_t from = made + kLooks;
+        const uint32_t to = character ? character + kLooks : record + kRecordLooks;
         bus_write_u16(to + kLooksFace, bus_read_u16(from + kLooksFace));
         bus_write_u16(to + kLooksHair, bus_read_u16(from + kLooksHair));
         const uint8_t bits = bus_read_u8(from + kLooksBits);
         bus_write_u8(to + kLooksBits, bits);
-        const uint32_t flags = bus_read_u32(character + kCharacterFlags);
-        bus_write_u32(character + kCharacterFlags,
-                      (bits & 1u) ? flags | kFlagsFemale : flags & ~kFlagsFemale);
         bus_write_u8(to + kLooksHairColour, static_cast<uint8_t>(
             (bus_read_u8(to + kLooksHairColour) & 0xF0u) |
             (bus_read_u8(from + kLooksHairColour) & 0x0Fu)));
         bus_write_u16(to + kLooksHeight, bus_read_u16(from + kLooksHeight));
         bus_write_u16(to + kLooksWidth, bus_read_u16(from + kLooksWidth));
-        if (bus_read_u8(made + kName))
-            CopyString(character + kName, made + kName, kNameSize);
+        if (character) {
+            const uint32_t flags = bus_read_u32(character + kCharacterFlags);
+            bus_write_u32(character + kCharacterFlags,
+                          (bits & 1u) ? flags | kFlagsFemale : flags & ~kFlagsFemale);
+            if (bus_read_u8(made + kName))
+                CopyString(character + kName, made + kName, kNameSize);
+        } else {
+            const uint8_t f = bus_read_u8(record + kRecordFlags);
+            bus_write_u8(record + kRecordFlags, static_cast<uint8_t>(
+                (bits & 1u) ? f | kRecordFemale : f & ~kRecordFemale));
+            Font font;
+            if (bus_read_u8(made + kName) && LoadFont(kFontMenu, &font)) {
+                std::string name;
+                for (uint32_t i = 0; i + 1u < kNameSize; ++i) {
+                    const uint8_t c = bus_read_u8(made + kName + i);
+                    if (!c) break;
+                    name += static_cast<char>(c);
+                }
+                EncodeName(font, name, record + kRecordName);
+            }
+        }
+        if (!g_editing) g_friend_applied = true;
     }
+    return true;
+}
+
+// ---- Patty's "Edit a Friend" row -------------------------------------------
+//
+// Patty's menu (ov3, the scene's state 1, 0x0216201C) is a layout menu
+// loaded from data/bin/menu/bm_lui.gp2 (0x0207F924): bm_lui_txt.bin holds
+// its items, bm_lui_wnd.bin its windows, bm_lui_<LG>.bin their text. Both
+// are record tables (scripts/dq9_text_table.py) read by 0x0207F534 /
+// 0x0207EF84; their first record (kind 100) gives the count, and exactly
+// that many items (48 bytes) or windows (24 bytes) are allocated. An item:
+// +4 id, +6 x, +8 y (pixels in its window), +0x0E its text id, +0x18,
+// +0x1C, +0x20, +0x24 the items up, down, left and right (ids until
+// 0x0207F73C, at the end of the items' parse, makes them pointers). A
+// window: +0 its item ids (u16, allocated 4 bytes per item), +8 id, +10 x,
+// +12 y, +14 width, +16 height (tiles), +19 its item count. The menu is
+// window 30 (Call Up 183, Drop Off 184, Recruit 191, Part With 185, Cancel
+// 186; listed 183, 191, 184, 185, 186, shown in their y order), or 29 when
+// the hero is alone (180, 190, 181, 182).
+//
+// The files' counts get room for five more items and a window, and after
+// the parse: the row "Edit a Friend" (196 in window 30, 197 in 29) goes
+// between Recruit and Part With, the windows a row taller; window 31 is
+// the choice it opens (198 a party member, 199 someone else, 214 Cancel),
+// its item ids kept in window 30's spare room. Their text is ours
+// (0x0208167C, the item's string).
+//
+// Choosing (0x0216214C, the switch on the chosen item, scene+0x48A): 196
+// shows window 31 in place of the menu (state 1 again from step 0, which
+// opens window scene+0x488). A party member runs Drop Off's code (0xB8,
+// state 3) to the chosen member (scene+0x482, 0x02162D3C), someone else
+// Part With's (0xB9, state 5: the stored characters, 0x02163608 has the
+// chosen record), with our own messages. The editor is then started as
+// Recruit starts it (state 4 step 1, 0x02162FE8: 0x0217E5DC queues the
+// editor task, the scene ends) and runs on that character or record (the
+// editor hooks above). When Patty's scene comes back (0x02161E2C, the
+// scene's first step done) it goes to the menu with a message of ours
+// instead of Recruit's next steps.
+
+namespace {
+
+constexpr uint32_t kTxtSize = 7088u, kTxtCount = 146u;
+constexpr uint32_t kWndSize = 2064u, kWndCount = 29u;
+constexpr uint32_t kNewItems = 5u;
+constexpr uint32_t kWndContainer = 0x02108EDCu;  // the windows being parsed
+
+constexpr uint32_t kItemSize = 48u, kItemId = 4u, kItemY = 8u, kItemText = 0x0Eu,
+                   kItemUp = 0x18u, kItemDown = 0x1Cu;
+constexpr uint32_t kWinSize = 24u, kWinItems = 0u, kWinId = 8u, kWinX = 10u,
+                   kWinW = 14u, kWinH = 16u, kWinCount = 19u;
+constexpr int kItemX = 12;  // the rows' x in their window
+
+constexpr int kWinMenu = 30, kWinAlone = 29, kWinChoice = 31;
+constexpr int kCallUp = 183, kDropOff = 184, kRecruit = 191, kPartWith = 185, kCancel = 186;
+constexpr int kCallUpAlone = 180, kRecruitAlone = 190, kPartWithAlone = 181,
+              kCancelAlone = 182;
+constexpr int kRow = 196, kRowAlone = 197, kChoiceParty = 198, kChoiceOther = 199,
+              kChoiceCancel = 214;
+constexpr int kTextRow = 300, kTextParty = 301, kTextOther = 302;
+constexpr int kTextRecruit = 190, kTextPartWith = 187;
+// The lists' titles: Part With's (window 24) and Drop Off's (window 18).
+constexpr int kTitleStored = 165, kTitleParty = 84;
+// Rows 13 pixels apart, from 5.
+constexpr int kRowY0 = 5, kRowStep = 13;
+
+// The scene (ov3, 0x021615BC's object).
+constexpr uint32_t kPState = 0x4A3u, kPStep = 0x4A4u, kPStep2 = 0x4A5u;
+constexpr uint32_t kPMessage = 0x484u, kPMessageNext = 0x486u;  // s16 ids
+constexpr uint32_t kPWindow = 0x488u, kPChosen = 0x48Au, kPRecruitPick = 0x490u;
+constexpr uint32_t kPPartyChosen = 0x482u;
+constexpr uint8_t kStateMenu1 = 1u, kStateRecruit = 4u;
+constexpr int kCaseDropOff = 0xB8, kCasePartWith = 0xB9;
+constexpr int kRecruitFirst = 37;  // the vocation items: 37 + vocation
+// Patty's messages (str_lui_<LG>.nat): 2 "anything else?", 10 "who to drop
+// off?", 87 "you can't do that!"; 900.. are ours.
+constexpr int kMsgElse = 2, kMsgDropOffWho = 10, kMsgNoWay = 87;
+constexpr int kMsgAsk = 900, kMsgNone = 901, kMsgDone = 902;
+
+// Our text in guest memory: past ov3's image and bss (0x02180D40), in
+// overlay slot 0, which ov3 holds while Patty's scene runs.
+constexpr uint32_t kMessageText = 0x02182000u, kMessageTextSize = 0x200u;
+constexpr uint32_t kLabelText = kMessageText + kMessageTextSize, kLabelTextSize = 0x80u;
+
+enum class Pick { kNone, kParty, kStored };
+Pick g_pick = Pick::kNone;
+bool g_choice = false;      // window 31 is the menu
+std::string g_speaker;      // "//Patty// ", from her last message
+
+void WriteText(uint32_t at, uint32_t size, const std::string& text) {
+    const size_t n = std::min<size_t>(text.size(), size - 1u);
+    for (size_t i = 0; i < n; ++i) bus_write_u8(at + static_cast<uint32_t>(i), static_cast<uint8_t>(text[i]));
+    bus_write_u8(at + static_cast<uint32_t>(n), 0u);
+}
+
+std::string Patty(const char* key) {
+    return dq9::Tr("patty", key, dq9::TextLanguage());
+}
+
+// The first record of a table, kind 100 with one argument, from `from`
+// to `to` when the file is the one expected.
+void PatchCount(uint32_t data, uint32_t size, uint32_t want_size, uint32_t from,
+                uint32_t to) {
+    if (size != want_size || !InMainRam(data, 24u)) return;
+    if (bus_read_u16(data + 16u) != 100u || bus_read_u8(data + 18u) != 1u) return;
+    if (bus_read_u32(data + 20u) == from) bus_write_u32(data + 20u, to);
+}
+
+struct Container {
+    uint32_t base = 0, at = 0;
+    int count = 0, cap = 0;
+};
+
+bool ReadContainer(uint32_t c, uint32_t entry, Container* out) {
+    if (!InMainRam(c, 8u)) return false;
+    out->at = c;
+    out->base = bus_read_u32(c);
+    out->count = static_cast<int16_t>(bus_read_u16(c + 4u));
+    out->cap = static_cast<int16_t>(bus_read_u16(c + 6u));
+    return out->count >= 0 && out->cap >= out->count &&
+           InMainRam(out->base, entry * static_cast<uint32_t>(std::max(out->cap, 1)));
+}
+
+uint32_t Find(const Container& c, uint32_t entry, uint32_t id_at, int id) {
+    for (int i = 0; i < c.count; ++i) {
+        const uint32_t e = c.base + entry * static_cast<uint32_t>(i);
+        if (static_cast<int16_t>(bus_read_u16(e + id_at)) == id) return e;
+    }
+    return 0;
+}
+
+int ItemText(uint32_t item) { return static_cast<int16_t>(bus_read_u16(item + kItemText)); }
+
+void SetLink(uint32_t item, uint32_t at, int id) {
+    bus_write_u16(item + at, static_cast<uint16_t>(id));
+}
+
+uint32_t PartyCharacter(int id) {
+    if (id < 0 || id >= 0xE9) return 0;
+    const uint32_t entity = bus_read_u32(kCtxEntities + 4u * static_cast<uint32_t>(id));
+    if (!InMainRam(entity, 0x200u)) return 0;
+    const uint32_t character = bus_read_u32(entity + kEntityCharacter);
+    return InMainRam(character, 0x964u) ? character : 0u;
+}
+
+int LabelWidth(const std::string& text) {
+    Font f;
+    if (LoadFont(kFontMenu, &f)) return Width(f, text);
+    return static_cast<int>(text.size()) * 6;
+}
+
+// Widens a window, keeping its right edge, so a row of `pixels` fits.
+void Fit(uint32_t window, int pixels) {
+    const int w = static_cast<int16_t>(bus_read_u16(window + kWinW));
+    const int need = (kItemX + pixels + 12 + 7) / 8;
+    if (need <= w) return;
+    const int x = static_cast<int16_t>(bus_read_u16(window + kWinX));
+    bus_write_u16(window + kWinW, static_cast<uint16_t>(need));
+    bus_write_u16(window + kWinX, static_cast<uint16_t>(std::max(0, x + w - need)));
+}
+
+void Say(uint32_t scene, int message, int next) {
+    bus_write_u16(scene + kPMessage, static_cast<uint16_t>(message));
+    bus_write_u16(scene + kPMessageNext, static_cast<uint16_t>(next));
+}
+
+void BackToMenu(uint32_t scene, int message, int next) {
+    bus_write_u8(scene + kPState, kStateMenu1);
+    bus_write_u8(scene + kPStep, 0u);
+    Say(scene, message, next);
+}
+
+// The editor runs next on the friend picked: Recruit's step 1, which
+// queues it (see Dq9FriendLaunch).
+void Launch(uint32_t scene, Friend kind, uint32_t address) {
+    g_friend = {kind, address};
+    g_friend_launch = true;
+    g_pick = Pick::kNone;
+    bus_write_u8(scene + kPState, kStateRecruit);
+    bus_write_u8(scene + kPStep, 1u);
+}
+
+}  // namespace
+
+// 0x0207F584 in the items' parse (r5 = the file, r4 its size): bm_lui_txt
+// gets room for our items.
+NDS_TITLE_HOOK void Dq9FriendItemsData(uint32_t* r5, uint32_t* r4) {
+    PatchCount(*r5, *r4, kTxtSize, kTxtCount, kTxtCount + kNewItems);
+}
+
+// 0x0207F58C, the items parsed, before their links become pointers (r6 =
+// the items): ours are added, the rows below Recruit move down a row.
+NDS_TITLE_HOOK void Dq9FriendItems(uint32_t* r6) {
+    Container c;
+    if (!ReadContainer(*r6, kItemSize, &c) || c.cap - c.count < static_cast<int>(kNewItems))
+        return;
+    const uint32_t call = Find(c, kItemSize, kItemId, kCallUp);
+    const uint32_t drop = Find(c, kItemSize, kItemId, kDropOff);
+    const uint32_t recruit = Find(c, kItemSize, kItemId, kRecruit);
+    const uint32_t part = Find(c, kItemSize, kItemId, kPartWith);
+    const uint32_t cancel = Find(c, kItemSize, kItemId, kCancel);
+    const uint32_t call1 = Find(c, kItemSize, kItemId, kCallUpAlone);
+    const uint32_t recruit1 = Find(c, kItemSize, kItemId, kRecruitAlone);
+    const uint32_t part1 = Find(c, kItemSize, kItemId, kPartWithAlone);
+    const uint32_t cancel1 = Find(c, kItemSize, kItemId, kCancelAlone);
+    if (!call || !drop || !recruit || !part || !cancel || !call1 || !recruit1 || !part1 ||
+        !cancel1 || ItemText(recruit) != kTextRecruit || ItemText(part) != kTextPartWith ||
+        ItemText(recruit1) != kTextRecruit || ItemText(part1) != kTextPartWith ||
+        Find(c, kItemSize, kItemId, kRow))
+        return;
+    const auto add = [&](uint32_t like, int id, int row, int text, int up, int down) {
+        const uint32_t e = c.base + kItemSize * static_cast<uint32_t>(c.count++);
+        for (uint32_t i = 0; i < kItemSize; i += 4u) bus_write_u32(e + i, bus_read_u32(like + i));
+        bus_write_u16(e + kItemId, static_cast<uint16_t>(id));
+        bus_write_u16(e + kItemY, static_cast<uint16_t>(kRowY0 + kRowStep * row));
+        bus_write_u16(e + kItemText, static_cast<uint16_t>(text));
+        SetLink(e, kItemUp, up);
+        SetLink(e, kItemDown, down);
+    };
+    add(part, kRow, 3, kTextRow, kRecruit, kPartWith);
+    add(part1, kRowAlone, 2, kTextRow, kRecruitAlone, kPartWithAlone);
+    add(call1, kChoiceParty, 0, kTextParty, -1, kChoiceOther);
+    add(call1, kChoiceOther, 1, kTextOther, kChoiceParty, kChoiceCancel);
+    add(cancel1, kChoiceCancel, 2, ItemText(cancel1), kChoiceOther, -1);
+    bus_write_u16(c.at + 4u, static_cast<uint16_t>(c.count));
+    SetLink(recruit, kItemDown, kRow);
+    SetLink(part, kItemUp, kRow);
+    bus_write_u16(part + kItemY, static_cast<uint16_t>(kRowY0 + kRowStep * 4));
+    bus_write_u16(cancel + kItemY, static_cast<uint16_t>(kRowY0 + kRowStep * 5));
+    SetLink(recruit1, kItemDown, kRowAlone);
+    SetLink(part1, kItemUp, kRowAlone);
+    bus_write_u16(call1 + kItemY, static_cast<uint16_t>(kRowY0));
+    bus_write_u16(recruit1 + kItemY, static_cast<uint16_t>(kRowY0 + kRowStep));
+    bus_write_u16(part1 + kItemY, static_cast<uint16_t>(kRowY0 + kRowStep * 3));
+    bus_write_u16(cancel1 + kItemY, static_cast<uint16_t>(kRowY0 + kRowStep * 4));
+}
+
+// 0x0207EFD4 in the windows' parse (r5 = the file, r4 its size): bm_lui_wnd
+// gets room for window 31.
+NDS_TITLE_HOOK void Dq9FriendWindowsData(uint32_t* r5, uint32_t* r4) {
+    PatchCount(*r5, *r4, kWndSize, kWndCount, kWndCount + 1u);
+}
+
+// 0x0207EFDC, the windows parsed: our rows in the menus, window 31 added.
+NDS_TITLE_HOOK void Dq9FriendWindows() {
+    Container c;
+    if (!ReadContainer(bus_read_u32(kWndContainer), kWinSize, &c)) return;
+    const uint32_t menu = Find(c, kWinSize, kWinId, kWinMenu);
+    const uint32_t alone = Find(c, kWinSize, kWinId, kWinAlone);
+    if (!menu || !alone || Find(c, kWinSize, kWinId, kWinChoice)) return;
+    const auto ids = [](uint32_t w) {
+        std::vector<int> out;
+        const uint32_t items = bus_read_u32(w + kWinItems);
+        if (!InMainRam(items, 2u * bus_read_u8(w + kWinCount))) return out;
+        for (uint32_t i = 0; i < bus_read_u8(w + kWinCount); ++i)
+            out.push_back(static_cast<int16_t>(bus_read_u16(items + 2u * i)));
+        return out;
+    };
+    if (ids(menu) != std::vector<int>{kCallUp, kRecruit, kDropOff, kPartWith, kCancel} ||
+        ids(alone) != std::vector<int>{kCallUpAlone, kRecruitAlone, kPartWithAlone, kCancelAlone})
+        return;
+    // Item ids get 4 bytes each: window 30's room holds 10, so its 6 and
+    // window 31's 3; window 29's holds 8 for its 5.
+    const auto put = [](uint32_t w, const std::vector<int>& list) {
+        const uint32_t items = bus_read_u32(w + kWinItems);
+        for (size_t i = 0; i < list.size(); ++i)
+            bus_write_u16(items + 2u * static_cast<uint32_t>(i), static_cast<uint16_t>(list[i]));
+        bus_write_u8(w + kWinCount, static_cast<uint8_t>(list.size()));
+    };
+    const uint32_t menu_items = bus_read_u32(menu + kWinItems);
+    put(menu, {kCallUp, kRecruit, kDropOff, kRow, kPartWith, kCancel});
+    put(alone, {kCallUpAlone, kRecruitAlone, kRowAlone, kPartWithAlone, kCancelAlone});
+    // Window 30 was 9 tiles high for 5 rows; 29 7 for 4 rows 12 pixels apart.
+    bus_write_u16(menu + kWinH, static_cast<uint16_t>(bus_read_u16(menu + kWinH) + 2u));
+    bus_write_u16(alone + kWinH, static_cast<uint16_t>(bus_read_u16(menu + kWinH) - 2u));
+    const int row = LabelWidth(Patty("row"));
+    Fit(menu, row);
+    Fit(alone, row);
+    if (c.count >= c.cap) return;
+    const uint32_t choice = c.base + kWinSize * static_cast<uint32_t>(c.count);
+    for (uint32_t i = 0; i < kWinSize; i += 4u) bus_write_u32(choice + i, bus_read_u32(alone + i));
+    bus_write_u16(choice + kWinId, static_cast<uint16_t>(kWinChoice));
+    bus_write_u32(choice + kWinItems, menu_items + 2u * 6u);
+    put(choice, {kChoiceParty, kChoiceOther, kChoiceCancel});
+    bus_write_u16(choice + kWinH, static_cast<uint16_t>(bus_read_u16(alone + kWinH) - 3u));
+    Fit(choice, std::max(LabelWidth(Patty("party")), LabelWidth(Patty("other"))));
+    bus_write_u16(c.at + 4u, static_cast<uint16_t>(c.count + 1));
+}
+
+// 0x020816C8 in a text item's drawing, after its string's lookup (r0 =
+// the string, r7 = the item): ours, and the lists' titles while picking.
+NDS_TITLE_HOOK void Dq9FriendItemText(uint32_t* r0, uint32_t* r7) {
+    if (!InMainRam(*r7, kItemSize)) return;
+    const int id = static_cast<int16_t>(bus_read_u16(*r7 + kItemId));
+    const int text = ItemText(*r7);
+    const char* key = nullptr;
+    uint32_t slot = 0;
+    if ((id == kRow || id == kRowAlone) && text == kTextRow) {
+        key = "row";
+    } else if (id == kChoiceParty && text == kTextParty) {
+        key = "party";
+        slot = 1;
+    } else if (id == kChoiceOther && text == kTextOther) {
+        key = "other";
+        slot = 2;
+    } else if ((id == kTitleStored && g_pick == Pick::kStored) ||
+               (id == kTitleParty && g_pick == Pick::kParty)) {
+        key = "list_title";
+        slot = 3;
+    } else {
+        return;
+    }
+    const uint32_t at = kLabelText + kLabelTextSize * slot;
+    WriteText(at, kLabelTextSize, Patty(key));
+    *r0 = at;
+}
+
+// 0x02161104, Patty's message looked up (r0 = its text or 0, r6 = the
+// scene, scene+0x484 its id): ours, with her name as her messages start.
+NDS_TITLE_HOOK void Dq9FriendMessage(uint32_t* r0, uint32_t* r6) {
+    const int id = static_cast<int16_t>(bus_read_u16(*r6 + kPMessage));
+    if (InMainRam(*r0, 4u) && bus_read_u8(*r0) == '/' && bus_read_u8(*r0 + 1u) == '/') {
+        std::string s;
+        for (uint32_t i = 0; i < 64u; ++i) {
+            const uint8_t ch = bus_read_u8(*r0 + i);
+            if (!ch) break;
+            s += static_cast<char>(ch);
+        }
+        const size_t end = s.find("//", 2);
+        if (end != std::string::npos) {
+            size_t n = end + 2;
+            if (n < s.size() && s[n] == ' ') ++n;
+            g_speaker = s.substr(0, n);
+        }
+    }
+    const char* key = nullptr;
+    const char* tail = "<PAD_WAIT><ADD>";
+    if (id == kMsgAsk || (id == kMsgDropOffWho && g_pick == Pick::kParty)) {
+        key = "ask";
+        tail = "<ADD>";
+    } else if (id == kMsgNone) {
+        key = "none";
+    } else if (id == kMsgDone) {
+        key = "done";
+    } else {
+        return;
+    }
+    WriteText(kMessageText, kMessageTextSize, g_speaker + Patty(key) + tail);
+    *r0 = kMessageText;
+}
+
+// 0x02162094, the menu's first step (r8 = the scene): window 31 when it
+// is the one shown; nothing is being picked.
+NDS_TITLE_HOOK void Dq9FriendMenuWindow(uint32_t* r8) {
+    g_pick = Pick::kNone;
+    if (g_choice) bus_write_u16(*r8 + kPWindow, static_cast<uint16_t>(kWinChoice));
+}
+
+// 0x0216214C, an item chosen (r8 = the scene): ours. True goes on to the
+// menu's step end (0x0216247C); false runs the game's case for what
+// scene+0x48A now holds.
+NDS_TITLE_HOOK bool Dq9FriendChoose(uint32_t* r8) {
+    const uint32_t scene = *r8;
+    const int chosen = static_cast<int16_t>(bus_read_u16(scene + kPChosen));
+    switch (chosen) {
+    case kRow:
+        g_choice = true;
+        bus_write_u8(scene + kPStep, 0u);
+        return true;
+    case kRowAlone:
+    case kChoiceOther:
+        g_choice = false;
+        if (!bus_read_u8(kInv + kInvStored)) {
+            BackToMenu(scene, kMsgNone, kMsgElse);
+            return true;
+        }
+        g_pick = Pick::kStored;
+        bus_write_u16(scene + kPChosen, static_cast<uint16_t>(kCasePartWith));
+        return false;
+    case kChoiceParty:
+        g_choice = false;
+        g_pick = Pick::kParty;
+        bus_write_u16(scene + kPChosen, static_cast<uint16_t>(kCaseDropOff));
+        return false;
+    case kChoiceCancel:
+        g_choice = false;
+        BackToMenu(scene, kMsgElse, -1);
+        return true;
+    default:
+        return false;
+    }
+}
+
+// 0x0216249C, the menu left with B (r0 != 0; r8 = the scene): from window
+// 31, back to the menu instead of leaving Patty.
+NDS_TITLE_HOOK void Dq9FriendMenuBack(uint32_t* r0, uint32_t* r8) {
+    if (!g_choice || !*r0) return;
+    g_choice = false;
+    *r0 = 0;
+    BackToMenu(*r8, kMsgElse, -1);
+}
+
+// 0x021623DC, Part With's case done (r8 = the scene): picking someone
+// else goes straight to the list (no warning about parting), with our
+// question.
+NDS_TITLE_HOOK void Dq9FriendStoredList(uint32_t* r8) {
+    if (g_pick != Pick::kStored) return;
+    bus_write_u8(*r8 + kPStep, 0u);
+    Say(*r8, kMsgAsk, -1);
+}
+
+// 0x021622BC, Drop Off's case: true skips its check for room in the list.
+NDS_TITLE_HOOK bool Dq9FriendPartyRoom() { return g_pick == Pick::kParty; }
+
+// 0x02163608, a stored character chosen in Part With's list (r4 = its
+// record, r5 = the scene): one at Patty's (status 0) is edited; true
+// returns.
+NDS_TITLE_HOOK bool Dq9FriendStoredChosen(uint32_t* r4, uint32_t* r5) {
+    if (g_pick != Pick::kStored) return false;
+    const uint32_t record = *r4;
+    const uint32_t first = kInv + kInvRecords;
+    if (record < first || record >= first + kRecordSize * bus_read_u8(kInv + kInvStored) ||
+        (bus_read_u8(record + kRecordStatus) & 7u))
+        return false;
+    Launch(*r5, Friend::kRecord, record);
+    return true;
+}
+
+// 0x02162D3C, a party member chosen in Drop Off's list (scene+0x482 its
+// id; r6 = the scene): edited when its status is 0 (not a guest); true
+// returns.
+NDS_TITLE_HOOK bool Dq9FriendPartyChosen(uint32_t* r6) {
+    if (g_pick != Pick::kParty) return false;
+    const uint32_t scene = *r6;
+    const uint32_t character =
+        PartyCharacter(static_cast<int16_t>(bus_read_u16(scene + kPPartyChosen)));
+    if (!character || (bus_read_u8(character + kCharacterStatus) >> 4)) {
+        g_pick = Pick::kNone;
+        BackToMenu(scene, kMsgNoWay, kMsgElse);
+        return true;
+    }
+    Launch(scene, Friend::kCharacter, character);
+    return true;
+}
+
+// 0x02162FE8 in Recruit's step 1 (r0 = an item was chosen, r6 = the
+// scene): for our friend, chosen, with the first vocation (the editor's
+// new character is only its preview).
+NDS_TITLE_HOOK void Dq9FriendLaunch(uint32_t* r0, uint32_t* r6) {
+    if (!g_friend_launch) return;
+    g_friend_launch = false;
+    *r0 = 1u;
+    bus_write_u16(*r6 + kPRecruitPick, static_cast<uint16_t>(kRecruitFirst + 1));
+    g_friend_active = true;
+    g_friend_applied = false;
+}
+
+// 0x02161E2C, Patty's scene set up again after the editor (r10 = the
+// scene): the menu, with our message when the looks changed. True goes on
+// to the setup's end (0x02161FC4).
+NDS_TITLE_HOOK bool Dq9FriendBack(uint32_t* r10) {
+    if (!g_friend_done) return false;
+    g_friend_done = false;
+    g_friend = {};
+    BackToMenu(*r10, g_friend_applied ? kMsgDone : kMsgElse,
+               g_friend_applied ? kMsgElse : -1);
+    bus_write_u8(*r10 + kPStep2, 0u);
     return true;
 }
