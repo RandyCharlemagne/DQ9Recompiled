@@ -13,6 +13,8 @@ options_description = "Permite cambiar los ajustes generales, de pantalla y de c
 
 [profile_settings]
 appearance = "Apariencia"
+editor_title = "Cambiar apariencia"
+editor_confirm = "<^?>Adoptar esta apariencia?"
 
 [options]
 cat_general = "General"

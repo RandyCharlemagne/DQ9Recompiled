@@ -13,6 +13,8 @@ options_description = "Permet de modifier les param<`e>tres g<'e>n<'e>raux, d'af
 
 [profile_settings]
 appearance = "Apparence"
+editor_title = "Changer d'apparence"
+editor_confirm = "Adopter cette apparence?"
 
 [options]
 cat_general = "G<'e>n<'e>ral"

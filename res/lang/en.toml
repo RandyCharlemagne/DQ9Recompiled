@@ -24,6 +24,10 @@ options_description = "Change the general, display and control settings."
 # (src/hooks/appearance_edit.cpp).
 [profile_settings]
 appearance = "Appearance"
+# The character editor it opens: its title and its last question, drawn
+# over the editor's own (which are about adding a companion).
+editor_title = "Change your appearance"
+editor_confirm = "Change your appearance to this?"
 
 # The Options pages (src/hooks/options_row.cpp). Keys are built from the
 # runtime menu's rows: cat_<section>, <row key with _ for .>, v_<choice>,

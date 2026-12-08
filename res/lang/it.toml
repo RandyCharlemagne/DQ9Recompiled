@@ -13,6 +13,8 @@ options_description = "Modifica le impostazioni generali, di schermo e dei coman
 
 [profile_settings]
 appearance = "Aspetto"
+editor_title = "Cambia aspetto"
+editor_confirm = "Vuoi adottare questo aspetto?"
 
 [options]
 cat_general = "Generale"

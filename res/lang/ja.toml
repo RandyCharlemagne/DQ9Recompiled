@@ -13,6 +13,8 @@ options_description = "全体、画面、操作の設定を変更します。"
 
 [profile_settings]
 appearance = "みため"
+editor_title = "みためを　かえる"
+editor_confirm = "この　みために　かえますか？"
 
 [options]
 cat_general = "全体"

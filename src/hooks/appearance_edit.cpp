@@ -48,9 +48,15 @@
 // gender (0x021843C0, empty at first); leaving it for the confirmation
 // prints it into the character's name at +0x3C (0x0218731C). The buffers
 // start with the player's name here.
+//
+// The editor's title and its last question are pictures about Patty's
+// companions; they get this row's own text (see "Title and question").
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -225,6 +231,502 @@ uint8_t Inverse(const uint8_t (&map)[10], int value) {
     for (uint8_t i = 0; i < 10; ++i)
         if (map[i] == value) return i;
     return 0;
+}
+
+// ---- Title and question ---------------------------------------------------
+//
+// Both are BG pictures with the text drawn in, chosen by the editor's mode
+// (cc+0xD95, 1 = Patty's): the top screen's map cm_mainscr_npc.bnsc
+// ("Create a companion"; mode 0's is cm_mainscr.bnsc, "Create your
+// character."), tiles cm_mainscr_chara.bncg, in data/ani/bg_cm_ms_<LG>.pac;
+// page 9's window cm_save_mes_npc.bnsc ("Add this character to your
+// character list?"; mode 0's cm_save_mes.bnsc), tiles cm_win_chara.bncg,
+// in bg_cm_nm_<LG>.pac. The editor walks an opened pac's members
+// (0x02046800) and uploads a CHAR's tiles to VRAM as it meets it
+// (0x0204A858), so the pac is changed in memory first: the text's cells go
+// back to the picture behind it, and the new text, laid out and drawn as
+// the game's font does it, goes into tiles none of that CHAR's maps use
+// (the SCRN members after it; mode 0's map aside, which mode 1 never
+// shows). Doing it again on a changed pac gives the same result.
+//
+// A member: +0 its name (0x18 bytes, no 0 when it fills them), +0x40 its
+// data's offset, +0x44 its size, +0x48 the next member's (0: none). CHAR:
+// +0x0C the size, +0x10 the 4bpp tiles. SCRN: +4 u16 width, +6 height (in
+// tiles), +0x10 the entries (bits 0-9 tile, 10 h-flip, 11 v-flip, 12-15
+// palette). PALT: +0x0C the colours (BGR555, 16 per palette).
+
+constexpr uint32_t kCcMode = 0xD95u;
+constexpr uint8_t kModeCompanion = 1u;
+constexpr uint32_t kPacOpened = 0x34u;  // [sp]: the pac, at both hooks
+
+constexpr uint32_t kMemberName = 0x18u, kMemberData = 0x40u, kMemberSize = 0x44u,
+                   kMemberNext = 0x48u;
+constexpr uint16_t kTileMask = 0x3FFu, kHFlip = 0x400u, kVFlip = 0x800u;
+constexpr uint32_t kTileBytes = 32u;
+
+// The game's fonts: per font a u32, fi (+4 glyph count, +8 kerning pairs,
+// +0x0C their table: u8 previous, u8 next, s8 adjustment, pad; +0x10 the
+// glyphs: u32 sequence, s8 width, u8 sequence length (low 6 bits), u16
+// column of the strip) and fd (+4 the strip's width, +6 its rows, +0x0C
+// the strip, 1bpp, MSB first); a space's width is the low byte of
+// 0x020E7AA4's entry. Font 1 ("me") is the menus' one.
+constexpr uint32_t kFontIndex = 0x0210782Cu, kFontBitmap = 0x02107834u,
+                   kFontSpace = 0x020E7AA4u;
+constexpr uint32_t kFontMenu = 1u;
+constexpr int kGlyphRows = 12;
+
+// The title's band: map rows 1 and 2, the glyphs' top at row 1's.
+constexpr int kTitleRow = 1, kTitleRows = 2;
+constexpr int kBandRight = 24;  // columns 24-30: the half's 7 tiles mirrored
+// The question: the game's lines start at (14, 14), 20 pixels apart.
+constexpr int kQuestionX = 14, kQuestionY = 14, kQuestionLine = 20;
+
+struct Member {
+    std::string name;
+    uint32_t data = 0, size = 0;
+};
+
+std::vector<Member> Members(uint32_t pac) {
+    std::vector<Member> out;
+    for (uint32_t at = pac; out.size() < 64u && InMainRam(at, kMemberNext + 4u);) {
+        if (!bus_read_u8(at)) break;
+        Member m;
+        for (uint32_t i = 0; i < kMemberName; ++i) {
+            const uint8_t c = bus_read_u8(at + i);
+            if (!c) break;
+            m.name += static_cast<char>(c);
+        }
+        m.data = at + bus_read_u32(at + kMemberData);
+        m.size = bus_read_u32(at + kMemberSize);
+        if (!InMainRam(m.data, m.size)) break;
+        out.push_back(std::move(m));
+        const uint32_t next = bus_read_u32(at + kMemberNext);
+        if (!next) break;
+        at += next;
+    }
+    return out;
+}
+
+bool Is(const Member& m, const char* magic) {
+    if (m.size < 0x10u) return false;
+    for (uint32_t i = 0; i < 4; ++i)
+        if (bus_read_u8(m.data + i) != static_cast<uint8_t>(magic[i])) return false;
+    return true;
+}
+
+// The member named `name` (as far as the 0x18 bytes of a name go).
+int FindMember(const std::vector<Member>& members, const std::string& name) {
+    for (size_t i = 0; i < members.size(); ++i)
+        if (members[i].name == name.substr(0, kMemberName)) return static_cast<int>(i);
+    return -1;
+}
+
+struct Tiles {
+    uint32_t guest = 0;  // the first tile
+    std::vector<uint8_t> bytes;
+    uint32_t count() const { return static_cast<uint32_t>(bytes.size() / kTileBytes); }
+    int Pixel(uint32_t tile, int x, int y) const {
+        const uint8_t b = bytes[tile * kTileBytes + y * 4 + x / 2];
+        return (x & 1) ? b >> 4 : b & 0xF;
+    }
+};
+
+bool ReadTiles(const Member& m, Tiles* out) {
+    if (!Is(m, "CHAR")) return false;
+    const uint32_t size = bus_read_u32(m.data + 0x0Cu);
+    if (size < kTileBytes || size > m.size - 0x10u) return false;
+    out->guest = m.data + 0x10u;
+    out->bytes.resize(size);
+    for (uint32_t i = 0; i < size; ++i) out->bytes[i] = bus_read_u8(out->guest + i);
+    return true;
+}
+
+struct Map {
+    uint32_t guest = 0;
+    int w = 0, h = 0;
+    std::vector<uint16_t> e;
+    uint16_t& at(int row, int col) { return e[row * w + col]; }
+};
+
+bool ReadMap(const Member& m, Map* out) {
+    if (!Is(m, "SCRN")) return false;
+    out->w = bus_read_u16(m.data + 4u);
+    out->h = bus_read_u16(m.data + 6u);
+    const uint32_t n = static_cast<uint32_t>(out->w * out->h);
+    if (!n || 0x10u + 2u * n > m.size) return false;
+    out->guest = m.data + 0x10u;
+    out->e.resize(n);
+    for (uint32_t i = 0; i < n; ++i) out->e[i] = bus_read_u16(out->guest + 2u * i);
+    return true;
+}
+
+void WriteMap(const Map& map) {
+    for (size_t i = 0; i < map.e.size(); ++i)
+        bus_write_u16(map.guest + 2u * static_cast<uint32_t>(i), map.e[i]);
+}
+
+using Palettes = std::array<uint16_t, 256>;
+
+bool ReadPalettes(const Member& m, Palettes* out) {
+    if (!Is(m, "PALT")) return false;
+    const uint32_t n = std::min<uint32_t>(256u, (m.size - 0x0Cu) / 2u);
+    out->fill(0);
+    for (uint32_t i = 0; i < n; ++i) (*out)[i] = bus_read_u16(m.data + 0x0Cu + 2u * i);
+    return true;
+}
+
+int Brightness(uint16_t c) { return (c & 31) + ((c >> 5) & 31) + ((c >> 10) & 31); }
+
+// The brightest colour of palette `pal` (the last of equals).
+int Brightest(const Palettes& p, int pal) {
+    int best = 1;
+    for (int i = 1; i < 16; ++i)
+        if (Brightness(p[pal * 16 + i]) >= Brightness(p[pal * 16 + best])) best = i;
+    return best;
+}
+
+// Palette `from`'s colours as their nearest in palette `to` (0 stays 0:
+// transparent).
+std::array<uint8_t, 16> Remap(const Palettes& p, int from, int to) {
+    std::array<uint8_t, 16> out{};
+    for (int i = 1; i < 16; ++i) {
+        const uint16_t c = p[from * 16 + i];
+        int best = 1, best_d = -1;
+        for (int j = 1; j < 16; ++j) {
+            const uint16_t t = p[to * 16 + j];
+            int d = 0;
+            for (int s = 0; s < 15; s += 5) {
+                const int k = ((c >> s) & 31) - ((t >> s) & 31);
+                d += k * k;
+            }
+            if (best_d < 0 || d < best_d) {
+                best = j;
+                best_d = d;
+            }
+        }
+        out[i] = static_cast<uint8_t>(from == to ? i : best);
+    }
+    return out;
+}
+
+// Every palette's colours as their nearest in palette `to`.
+using Remaps = std::array<std::array<uint8_t, 16>, 16>;
+Remaps RemapAll(const Palettes& p, int to) {
+    Remaps out;
+    for (int from = 0; from < 16; ++from) out[from] = Remap(p, from, to);
+    return out;
+}
+
+// What a map entry shows at (x, y) of its cell, in the palette of `r`.
+int EntryPixel(const Tiles& t, const Remaps& r, uint16_t e, int x, int y) {
+    const uint32_t tile = e & kTileMask;
+    if (tile >= t.count()) return 0;
+    const int px = t.Pixel(tile, (e & kHFlip) ? 7 - x : x, (e & kVFlip) ? 7 - y : y);
+    return r[e >> 12][px];
+}
+
+struct Font {
+    uint32_t count = 0, glyphs = 0, kerns = 0, kern_table = 0;
+    uint32_t stride = 0, strip = 0;
+    int space = 0;
+};
+
+bool LoadFont(uint32_t font, Font* f) {
+    const uint32_t fi = bus_read_u32(kFontIndex + 4u * font);
+    const uint32_t fd = bus_read_u32(kFontBitmap + 4u * font);
+    if (!fi || !fd) return false;
+    f->count = bus_read_u32(fi + 4u);
+    f->kerns = bus_read_u32(fi + 8u);
+    f->kern_table = bus_read_u32(fi + 0x0Cu);
+    f->glyphs = bus_read_u32(fi + 0x10u);
+    f->stride = bus_read_u16(fd + 4u) / 8u;
+    f->strip = bus_read_u32(fd + 0x0Cu);
+    f->space = bus_read_u32(kFontSpace + 4u * font) & 0xFFu;
+    return f->count && f->count < 0x10000u && bus_read_u16(fd + 6u) == kGlyphRows;
+}
+
+struct Glyph {
+    int index = -1, width = 0;
+    uint32_t column = 0, length = 1;
+};
+
+// The first glyph whose sequence starts text[at], as 0x020424F4 finds it.
+Glyph FindGlyph(const Font& f, const std::string& text, size_t at) {
+    Glyph g;
+    for (uint32_t i = 0; i < f.count; ++i) {
+        const uint32_t e = f.glyphs + 8u * i;
+        const uint32_t len = bus_read_u8(e + 5u) & 0x3Fu;
+        if (!len || at + len > text.size()) continue;
+        const uint32_t seq = bus_read_u32(e);
+        bool same = true;
+        for (uint32_t k = 0; k < len && same; ++k)
+            same = bus_read_u8(seq + k) == static_cast<uint8_t>(text[at + k]);
+        if (!same) continue;
+        g.index = static_cast<int>(i);
+        g.width = static_cast<int8_t>(bus_read_u8(e + 4u));
+        g.column = bus_read_u16(e + 6u);
+        g.length = len;
+        return g;
+    }
+    return g;
+}
+
+// 0x020425F4: the adjustment between two glyphs (their indices' low bytes).
+int Kern(const Font& f, int prev, int next) {
+    for (uint32_t i = 0; i < f.kerns; ++i) {
+        const uint32_t k = f.kern_table + 4u * i;
+        if (bus_read_u8(k) == (prev & 0xFF) && bus_read_u8(k + 1u) == (next & 0xFF))
+            return static_cast<int8_t>(bus_read_u8(k + 2u));
+    }
+    return 0;
+}
+
+// Lays a line out as 0x020420F8 measures it (a glyph advances its width,
+// 1 and the kerning with the one before; a byte no glyph starts, a
+// space), calling put(glyph, x) for each; returns the line's width.
+template <class Put>
+int LayOut(const Font& f, const std::string& line, Put put) {
+    int x = 0, prev = 0xFF;
+    for (size_t at = 0; at < line.size();) {
+        const Glyph g = FindGlyph(f, line, at);
+        if (g.index < 0) {
+            x += f.space + 1;
+            prev = 0xFF;
+            ++at;
+            continue;
+        }
+        x += Kern(f, prev, g.index);
+        put(g, x);
+        x += g.width + 1;
+        prev = g.index;
+        at += g.length;
+    }
+    return std::max(x - 1, 0);
+}
+
+int Width(const Font& f, const std::string& line) {
+    return LayOut(f, line, [](const Glyph&, int) {});
+}
+
+// The text's lines: at its line breaks, and at its spaces past `width`.
+std::vector<std::string> Lines(const Font& f, const std::string& text, int width) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos) end = text.size();
+        std::string line;
+        size_t at = start;
+        while (at < end) {
+            size_t word = text.find(' ', at);
+            if (word == std::string::npos || word > end) word = end;
+            const std::string next = line.empty() ? text.substr(at, word - at)
+                                                  : line + text.substr(at - 1, word - at + 1);
+            if (!line.empty() && Width(f, next) > width) {
+                out.push_back(line);
+                line = text.substr(at, word - at);
+            } else {
+                line = next;
+            }
+            at = word + 1;
+        }
+        out.push_back(line);
+        start = end + 1;
+    }
+    return out;
+}
+
+// Pixels over a map's cells, in one palette.
+struct Canvas {
+    int w = 0, h = 0;
+    std::vector<uint8_t> px;
+    uint8_t& at(int x, int y) { return px[y * w + x]; }
+};
+
+void DrawLine(const Font& f, const std::string& line, int x0, int y0, int colour,
+              int left, int top, int right, int bottom, Canvas* c) {
+    LayOut(f, line, [&](const Glyph& g, int x) {
+        for (int y = 0; y < kGlyphRows; ++y) {
+            for (int gx = 0; gx < g.width; ++gx) {
+                const uint32_t col = g.column + static_cast<uint32_t>(gx);
+                if (!(bus_read_u8(f.strip + y * f.stride + col / 8u) & (0x80u >> (col & 7u))))
+                    continue;
+                const int px = x0 + x + gx, py = y0 + y;
+                if (px >= left && px < right && py >= top && py < bottom) c->at(px, py) = colour;
+            }
+        }
+    });
+}
+
+// The tiles of `tiles` that no map after it in the pac uses (`target`'s
+// entries are `map`'s, `cells` aside; the member named `unseen` is not
+// shown), tile 0 aside.
+std::vector<uint32_t> FreeTiles(const std::vector<Member>& members, int chr, int target,
+                                const char* unseen, const Tiles& tiles, const Map& map,
+                                const std::set<int>& cells) {
+    std::vector<bool> used(tiles.count());
+    used[0] = true;
+    const auto use = [&](uint16_t e) {
+        if ((e & kTileMask) < used.size()) used[e & kTileMask] = true;
+    };
+    for (size_t i = 0; i < map.e.size(); ++i)
+        if (!cells.count(static_cast<int>(i))) use(map.e[i]);
+    for (size_t i = static_cast<size_t>(chr) + 1; i < members.size(); ++i) {
+        if (Is(members[i], "CHAR")) break;
+        Map other;
+        if (static_cast<int>(i) == target || members[i].name == unseen ||
+            !ReadMap(members[i], &other))
+            continue;
+        for (const uint16_t e : other.e) use(e);
+    }
+    std::vector<uint32_t> out;
+    for (uint32_t t = 0; t < used.size(); ++t)
+        if (!used[t]) out.push_back(t);
+    return out;
+}
+
+// Gives the cells of `map` (indices into its entries) whose canvas pixels
+// changed a tile of their own, in palette `pal`: the canvas covers the map
+// from (col0, row0). Identical tiles are shared when `share`.
+void PlaceTiles(const Canvas& before, const Canvas& after, int col0, int row0, int pal,
+                bool share, const std::vector<Member>& members, int chr, int target,
+                const char* unseen, Tiles* tiles, Map* map) {
+    std::set<int> cells;
+    for (int cy = 0; cy < after.h / 8; ++cy)
+        for (int cx = 0; cx < after.w / 8; ++cx)
+            for (int y = 0; y < 8; ++y)
+                for (int x = 0; x < 8; ++x) {
+                    const size_t i = static_cast<size_t>((cy * 8 + y) * after.w + cx * 8 + x);
+                    if (before.px[i] != after.px[i])
+                        cells.insert((row0 + cy) * map->w + col0 + cx);
+                }
+    std::vector<uint32_t> free =
+        FreeTiles(members, chr, target, unseen, *tiles, *map, cells);
+    std::map<std::array<uint8_t, kTileBytes>, uint32_t> made;
+    size_t next = 0;
+    for (const int cell : cells) {
+        const int cx = cell % map->w - col0, cy = cell / map->w - row0;
+        std::array<uint8_t, kTileBytes> tile{};
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; x += 2) {
+                const size_t i = static_cast<size_t>((cy * 8 + y) * after.w + cx * 8 + x);
+                tile[y * 4 + x / 2] = static_cast<uint8_t>(after.px[i] | after.px[i + 1] << 4);
+            }
+        uint32_t index;
+        if (const auto it = made.find(tile); share && it != made.end()) {
+            index = it->second;
+        } else if (next < free.size()) {
+            index = free[next++];
+            made.emplace(tile, index);
+            for (uint32_t b = 0; b < kTileBytes; ++b) {
+                tiles->bytes[index * kTileBytes + b] = tile[b];
+                bus_write_u8(tiles->guest + index * kTileBytes + b, tile[b]);
+            }
+        } else {
+            continue;  // no room: the cell stays without its text
+        }
+        map->e[cell] = static_cast<uint16_t>(index | static_cast<uint32_t>(pal) << 12);
+    }
+    WriteMap(*map);
+}
+
+// The top screen's title, on its band of ornament (rows 1-2): in each half
+// (columns 1-14, 17-30) seven tiles then their mirror, with two columns
+// between the halves; columns 24-30 hold no text in any language. A cell
+// whose tile the map shows nowhere else held text: it gets the band's tile
+// for its place, rebuilt from those columns.
+void PatchTitle(const std::vector<Member>& members, const std::string& text, const Font& f) {
+    const int chr = FindMember(members, "cm_mainscr_chara.bncg");
+    const int scr = FindMember(members, "cm_mainscr_npc.bnsc");
+    const int plt = FindMember(members, "cm_mainscr_npc_pltt.bncl");
+    Tiles tiles;
+    Map map;
+    Palettes p;
+    if (chr < 0 || scr < 0 || plt < 0 || !ReadTiles(members[chr], &tiles) ||
+        !ReadMap(members[scr], &map) || !ReadPalettes(members[plt], &p) || map.w != 32 ||
+        map.h < kTitleRow + kTitleRows)
+        return;
+    std::map<uint32_t, int> uses;
+    for (const uint16_t e : map.e) ++uses[e & kTileMask];
+    for (int r = kTitleRow; r < kTitleRow + kTitleRows; ++r) {
+        uint16_t right[7];
+        for (int j = 0; j < 7; ++j) right[j] = map.at(r, kBandRight + j);
+        for (int c = 1; c <= 30; ++c) {
+            if (uses[map.at(r, c) & kTileMask] != 1) continue;
+            const int h = c <= 14 ? c - 1 : c >= 17 ? c - 17 : -1;
+            uint16_t e;
+            if (h < 0) {
+                e = c == 15 ? right[6] ^ kHFlip : right[6];
+            } else if (h >= 7) {
+                e = right[h - 7];
+            } else {
+                e = right[6 - h] ^ kHFlip;
+            }
+            map.at(r, c) = e;
+        }
+    }
+    // The text's palette: the band's with the brightest colour.
+    int pal = map.at(kTitleRow, 1) >> 12;
+    for (int r = kTitleRow; r < kTitleRow + kTitleRows; ++r)
+        for (int c = 1; c <= 30; ++c) {
+            const int q = map.at(r, c) >> 12;
+            if (Brightness(p[q * 16 + Brightest(p, q)]) > Brightness(p[pal * 16 + Brightest(p, pal)]))
+                pal = q;
+        }
+    Canvas canvas{32 * 8, kTitleRows * 8, {}};
+    canvas.px.resize(static_cast<size_t>(canvas.w * canvas.h));
+    const Remaps remaps = RemapAll(p, pal);
+    for (int y = 0; y < canvas.h; ++y)
+        for (int x = 0; x < canvas.w; ++x)
+            canvas.at(x, y) = static_cast<uint8_t>(
+                EntryPixel(tiles, remaps, map.at(kTitleRow + y / 8, x / 8), x % 8, y % 8));
+    const Canvas before = canvas;
+    const int x0 = (canvas.w - Width(f, text)) / 2;
+    DrawLine(f, text, x0, 0, Brightest(p, pal), 8, 0, canvas.w - 8, canvas.h, &canvas);
+    PlaceTiles(before, canvas, 0, kTitleRow, pal, false, members, chr, scr, "cm_mainscr.bnsc",
+               &tiles, &map);
+}
+
+// Page 9's window: its inside becomes its most common tile, the question
+// is written in from where the game's starts.
+void PatchQuestion(const std::vector<Member>& members, const std::string& text, const Font& f) {
+    const int chr = FindMember(members, "cm_win_chara.bncg");
+    const int scr = FindMember(members, "cm_save_mes_npc.bnsc");
+    const int plt = FindMember(members, "cm_name_npc_pltt.bncl");
+    Tiles tiles;
+    Map map;
+    Palettes p;
+    if (chr < 0 || scr < 0 || plt < 0 || !ReadTiles(members[chr], &tiles) ||
+        !ReadMap(members[scr], &map) || !ReadPalettes(members[plt], &p) || map.w < 4 ||
+        map.h < 4)
+        return;
+    std::map<uint16_t, int> uses;
+    for (int r = 1; r < map.h - 1; ++r)
+        for (int c = 1; c < map.w - 1; ++c) ++uses[map.at(r, c)];
+    uint16_t blank = 0;
+    int most = 0;
+    for (const auto& [e, n] : uses)
+        if (n > most) {
+            blank = e;
+            most = n;
+        }
+    for (int r = 1; r < map.h - 1; ++r)
+        for (int c = 1; c < map.w - 1; ++c) map.at(r, c) = blank;
+    const int pal = blank >> 12;
+    Canvas canvas{map.w * 8, map.h * 8, {}};
+    canvas.px.resize(static_cast<size_t>(canvas.w * canvas.h));
+    const Remaps remaps = RemapAll(p, pal);
+    for (int y = 0; y < canvas.h; ++y)
+        for (int x = 0; x < canvas.w; ++x)
+            canvas.at(x, y) = static_cast<uint8_t>(
+                EntryPixel(tiles, remaps, map.at(y / 8, x / 8), x % 8, y % 8));
+    const Canvas before = canvas;
+    const std::vector<std::string> lines = Lines(f, text, canvas.w - 2 * kQuestionX);
+    for (size_t i = 0; i < lines.size(); ++i)
+        DrawLine(f, lines[i], kQuestionX, kQuestionY + kQuestionLine * static_cast<int>(i),
+                 Brightest(p, pal), 8, 8, canvas.w - 8, canvas.h - 8, &canvas);
+    PlaceTiles(before, canvas, 0, 0, pal, true, members, chr, scr, "cm_save_mes.bnsc", &tiles,
+               &map);
 }
 
 }  // namespace
@@ -474,6 +976,22 @@ NDS_TITLE_HOOK void Dq9AppearanceLoad(uint32_t* r9) {
         if (InMainRam(buffer, kNameBuffer))
             CopyString(buffer, character + kName, std::min(kNameBuffer, kNameSize));
     }
+}
+
+// 0x02185D38 (the top screen's pac, bg_cm_ms_<LG>.pac) and 0x021851F8 (a
+// page's; page 8's is bg_cm_nm_<LG>.pac): the pac just opened, at
+// [sp+0x34], before its members are read (r9 = cc). The title and the
+// question get this row's text.
+NDS_TITLE_HOOK void Dq9AppearancePacOpened(uint32_t* r9, uint32_t* sp) {
+    if (!g_editing || bus_read_u8(*r9 + kCcMode) != kModeCompanion) return;
+    const uint32_t pac = bus_read_u32(*sp + kPacOpened);
+    if (!InMainRam(pac, kMemberNext + 4u)) return;
+    Font font;
+    if (!LoadFont(kFontMenu, &font)) return;
+    const std::vector<Member> members = Members(pac);
+    const uint32_t language = dq9::TextLanguage();
+    PatchTitle(members, dq9::Tr("profile_settings", "editor_title", language), font);
+    PatchQuestion(members, dq9::Tr("profile_settings", "editor_confirm", language), font);
 }
 
 // 0x021876AC, Yes on the confirmation in Patty's mode (r10 = cc): the looks
