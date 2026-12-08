@@ -416,6 +416,9 @@ class Text:
         positions = self.record_positions(en)
         keep_pal = KEEP_PAL_RECORDS.get(self.unit)
         own_lines = self.plan.ja_strings.get(self.unit, {})
+        twins = {}        # English -> {its Japanese strings}
+        twin_pieces = {}  # (English, Japanese) -> pool pieces
+        english_at = {}   # English -> where YDQP's pool has it
         for i, (kind, _, args) in enumerate(en.records):
             every = sorted(spos.get((kind, len(args)), ()))
             idx = [k for k in every if args[k] != 0xFFFFFFFF and args[k] in valid]
@@ -425,6 +428,7 @@ class Text:
             fixes = []
             for n, k in enumerate(idx):
                 english = en.string(args[k]) or b""
+                english_at.setdefault(english, pool + args[k])
                 # The JP string at the same argument (a record with each
                 # string argument's), else the n-th (one string per record).
                 if js is None:
@@ -433,6 +437,7 @@ class Text:
                     found = js[every.index(k)]
                 else:
                     found = js[min(n, len(js) - 1)]
+                pal_on_purpose = found is not None
                 if found is not None and FILE_NAME.fullmatch(english):
                     found = None
                     stats["strings: file names"] += 1
@@ -464,12 +469,39 @@ class Text:
                     converted = b"".join(text[a:b] if kind == "keep" else a
                                          for kind, a, b in spans)
                     stats["strings: Japanese"] += 1
+                elif not pal_on_purpose:
+                    # Left for later: another record's Japanese for the
+                    # same English, if any.
+                    fixes.append((k, english))
+                    continue
                 else:
                     converted = english
                     pieces = [(P, en_ref, pool + args[k], len(english))]
                     stats["strings: English"] += 1
+                if english and max(converted, default=0) >= 0x80:
+                    twins.setdefault(english, set()).add(converted)
+                    twin_pieces[english, converted] = pieces
                 fixes.append((k, add(converted, pieces)))
             record_words.append((positions[i], fixes))
+
+        # A record without a counterpart (YDQP's lists repeat some: profstr's
+        # second vocation and occupation names) takes the Japanese of the
+        # record with the same English, when there is just one (and it is
+        # Japanese: not a date in data).
+        for _, fixes in record_words:
+            for j, (k, value) in enumerate(fixes):
+                if not isinstance(value, bytes):
+                    continue
+                english = value
+                same = twins.get(english, ())
+                if len(same) == 1 and english not in same:
+                    converted = next(iter(same))
+                    fixes[j] = (k, add(converted, twin_pieces[english, converted]))
+                    stats["strings: same English"] += 1
+                else:
+                    fixes[j] = (k, add(english, [(P, en_ref, english_at[english],
+                                                  len(english))]))
+                    stats["strings: English"] += 1
 
         out = Ops()
         if isinstance(en, jm.NatView):

@@ -667,6 +667,27 @@ NDS_TITLE_HOOK bool Dq9WrapAfterKanji(uint32_t* r6, uint32_t* r10) {
     return true;
 }
 
+// The battle records' play times (overlay 8, 0x0218712C): YDQJ's
+// background has 時間 and 分 after the numbers' places, and its line
+// (str_jr 0x6E) puts the hours left of 時間, the minutes left of 分, in a
+// window 10 tiles wide from tile x 1, a tile higher than YDQP's (5 wide
+// from x 7, where its hh:mm goes). Once the page has set a window's place
+// (r0 = page + 0x100: +0xD0 width, +0xD4 x, +0xD6 y, in tiles), YDQJ's.
+NDS_TITLE_HOOK void Dq9RecordsTimeWindow(uint32_t* r0) {
+    if (!g_ja_fonts) return;
+    const uint32_t w = *r0;
+    bus_write_u16(w + 0xD0u, 10u);
+    bus_write_u16(w + 0xD4u, 1u);
+    bus_write_u16(w + 0xD6u, uint16_t(bus_read_u16(w + 0xD6u) - 1u));
+}
+
+// The battle records' counts (0x02187B20): YDQP draws row n's label and
+// value at y 14n + 7, for its smaller font; YDQJ's rows are 15n + 1,
+// between the background's lines. Before each place call (r2 = y, r7 = n).
+NDS_TITLE_HOOK void Dq9RecordsRowY(uint32_t* r2, uint32_t* r7) {
+    if (g_ja_fonts) *r2 = 15u * *r7 + 1u;
+}
+
 // The name keyboard (overlay 3; layouts data/bin/keyboard_cm.bin and
 // keyboard_cs.bin, which the Japanese release's conversion replaces with
 // its kana grid). Keyboard: +0 the key under the cursor, +4 the key list
