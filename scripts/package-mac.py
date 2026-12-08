@@ -92,7 +92,7 @@ def write_icon(resources_dir):
               file=sys.stderr)
         return False
     run([sys.executable, "-I",
-         os.path.join(ROOT, "ndsrecomp", "tools", "gen_nds_icon.py"),
+         os.path.join(ROOT, "ext", "ndsrecomp", "tools", "gen_nds_icon.py"),
          "--icns", rom, os.path.join(resources_dir, ICON_FILE)])
     return True
 
