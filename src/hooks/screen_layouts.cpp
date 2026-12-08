@@ -665,6 +665,68 @@ int CutBattleHud(const BattleHud& hud, NdsTitleInsetPiece* pieces) {
     return n;
 }
 
+// The ending's staff roll routes the 3D to the top LCD as a battle does, with
+// the credits scrolling on the bottom one over black, and no battle panels.
+// A second screen that is mostly black there is drawn over the whole main
+// screen instead, as big as fits in the middle, the black left out and
+// the letters solid. (A battle's commands screen, the wood, is not black;
+// a faded one is left out whole either way.)
+bool MostlyBlack(const uint32_t* pixels, int width) {
+    constexpr uint32_t kDark = 24;
+    const size_t count = size_t(width) * 192;
+    size_t black = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t rgb = pixels[i];
+        if (std::max({rgb >> 16 & 0xFFu, rgb >> 8 & 0xFFu, rgb & 0xFFu}) <=
+            kDark)
+            ++black;
+    }
+    return black * 10 >= count * 7;
+}
+
+int OverTheView(const uint32_t* pixels, int width, uint32_t* out,
+                NdsTitleInsetPiece* pieces) {
+    const size_t count = size_t(width) * 192;
+    const auto high = [&](size_t i) {
+        const uint32_t rgb = pixels[i];
+        return std::max({rgb >> 16 & 0xFFu, rgb >> 8 & 0xFFu, rgb & 0xFFu});
+    };
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t alpha = std::min<uint32_t>(255, high(i) * 3);
+        out[i] = alpha << 24 | (pixels[i] & 0xFFFFFFu);
+    }
+    // Over the bright 3D the letters need an edge: the black within one
+    // pixel of one is kept, dark and mostly solid.
+    constexpr uint32_t kLetter = 85;
+    constexpr uint32_t kOutline = 0xD0000000u;
+    constexpr int kReach = 1;
+    for (int y = 0; y < 192; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const size_t i = size_t(y) * width + x;
+            if ((out[i] >> 24) >= (kOutline >> 24)) continue;
+            bool near = false;
+            for (int dy = -kReach; dy <= kReach && !near; ++dy) {
+                const int ny = y + dy;
+                if (ny < 0 || ny >= 192) continue;
+                for (int dx = -kReach; dx <= kReach && !near; ++dx) {
+                    const int nx = x + dx;
+                    if (nx < 0 || nx >= width) continue;
+                    near = high(size_t(ny) * width + nx) >= kLetter;
+                }
+            }
+            if (near) out[i] = kOutline;
+        }
+    }
+    // As big as fits: the full height, or in a portrait view the full width.
+    const float view_w = float(nds_title_wide_width());
+    const float view_h = float(nds_title_wide_height());
+    const float scale = std::min(view_h / 192, view_w / float(width));
+    const float w = float(width) * scale, h = 192 * scale;
+    pieces[0] = {0, 0, float(width), 192, (view_w - w) / 2,
+                 (view_h - h) / 2, w, h};
+    return 1;
+}
+
 // screen: the LCD the inset shows. The field puts the 3D on the bottom LCD,
 // so its inset is the top one; the battle the other way round.
 int InsetOverlay(int screen, const uint32_t* pixels, int width,
@@ -678,13 +740,17 @@ int InsetOverlay(int screen, const uint32_t* pixels, int width,
         return OverPercent(kMapPercent);
     }
     if (!g_battle_at_swap.load(std::memory_order_relaxed)) return 0;
-    SeeThrough(pixels, width, out, Fill(kBattleOpacityId));
-    OutsideFrames(pixels, width, out);
     BattleHud hud;
     {
         std::lock_guard<std::mutex> lock(g_hud_mutex);
         hud = g_hud;
     }
+    if (!hud.valid && MostlyBlack(pixels, width)) {
+        *piece_count = OverTheView(pixels, width, out, pieces);
+        return 100;
+    }
+    SeeThrough(pixels, width, out, Fill(kBattleOpacityId));
+    OutsideFrames(pixels, width, out);
     // Until the panels are up, the whole screen (sized by the setting in
     // portrait only, as the pieces are).
     if (!hud.valid)
